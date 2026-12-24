@@ -150,3 +150,13 @@ pub enum Action {
     /// Write the current curve to a preset file.
     ExportPreset(PathBuf),
 }
+
+/// One line of the key reference.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HelpRow {
+    /// Heading the row is listed under, for example "Playback".
+    pub section: &'static str,
+    /// The key or keys, for example "Z" or "Ctrl+V, Alt+V".
+    pub keys: String,
+    pub description: &'static str,
+}
