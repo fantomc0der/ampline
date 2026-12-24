@@ -349,7 +349,13 @@ impl Worker {
     /// Takes over the epoch a command was sent under. After the output was reopened the
     /// engine may already be past it; going back would stamp audio the renderer drops.
     fn adopt_epoch(&mut self, epoch: u32) {
-        self.epoch = newer_epoch(self.epoch, epoch);
+        if newer_epoch(self.epoch, epoch) != self.epoch {
+            self.epoch = epoch;
+        } else {
+            // Audio queued under the engine's own epoch since the reopen must not
+            // outlive this command, so it gets a fresh one.
+            self.epoch = self.shared.epoch.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        }
     }
 
     /// Forgets everything that is playing, queued or being opened.
