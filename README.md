@@ -4,35 +4,7 @@ A classic-style music player for the terminal, written in Rust. It brings the fe
 
 Ampline is an original program with its own name, look and themes. It is not affiliated with any other player, and it does not read other players' skins or plugins. [docs/COMPROMISES.md](docs/COMPROMISES.md) lists what changed in the move from a desktop window to a terminal.
 
-```
-╒══════════════════════════════════ AMPLINE ═══════════════════════════════ ▴ ═╕
-│O  ▶               ┏━━┓ ━━━┓ ▪ ┏━━┓ ━━━┓   1. Artist - Title (3:42)           │
-│I                  ┃  ┃ ┏━━┛   ┃  ┃    ┃                                      │
-│V                  ┗━━┛ ┗━━━ ▪ ┗━━┛    ┃    256  kbps  44  kHz     mono stereo│
-│   ▃ ▃ ▂ ▂ ▁ ▁   ▁                                                            │
-│   ▄ ▄ ▄ ▄ ▄ ▄ ▆ ▄   ▆   ▄     ▃   ▃   ▃  VOL ━━━━━━██━━ BAL ━▐█▌━ ■ EQ  ■ PL │
-│━━━━━━━━━━━━━━━━████━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━│
-│ ◀◀   ▶   ▮▮   ■   ▶▶    ▲                                □ SHUFFLE  □ REPEAT │
-└──────────────────────────────────────────────────────────────────────────────┘
-╒═════════════════════════════════ EQUALIZER ══════════════════════════════ × ═╕
-│■ ON  □ AUTO    ⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒    PRESETS   Flat                        │
-│+12   ┃       ┃      ┃     ┃      ┃      ┃     ┃      ┃     ┃      ┃      ┃   │
-│      ┃       ┃      ┃     ┃      ┃      ┃     ┃      ┃     ┃      ┃      ┃   │
-│  0  ███     ███    ███   ███    ███    ███   ███    ███   ███    ███    ███  │
-│      ┃       ┃      ┃     ┃      ┃      ┃     ┃      ┃     ┃      ┃      ┃   │
-│-12   ┃       ┃      ┃     ┃      ┃      ┃     ┃      ┃     ┃      ┃      ┃   │
-│      0       0      0     0      0      0     0      0     0      0      0   │
-│     PRE      60    170   310    600     1k    3k     6k   12k    14k    16k  │
-└──────────────────────────────────────────────────────────────────────────────┘
-╒══════════════════════════════ PLAYLIST EDITOR ═══════════════════════════ × ═╕
-│ 1. Artist - Title                                                        3:42│
-│ 2. Another Artist - Another Title                                        4:05│
-│ 3. Some Radio Station                                                        │
-│ ADD   REM   SEL   MISC                                      0:00/7:47   LIST │
-└─ 3 tracks ───────────────────────────────────────────────────────────────────┘
-```
-
-In a terminal the picture is in color: a dark blue body with gold title bars, black displays with green readouts, silver buttons, green lamps, and analyzer bars that run from green through yellow to red.
+<img src="docs/screenshot.png" width="844" alt="Ampline playing a track in the classic theme: the main pane with the time, spectrum analyzer and transport buttons, the equalizer with the Rock preset, and the playlist editor with twelve tracks">
 
 ## Features
 
@@ -295,4 +267,3 @@ The tests need no sound device: they pull audio by hand or use the silent output
 - [docs/COMPROMISES.md](docs/COMPROMISES.md): what changed or was left out compared with a classic desktop player
 - [docs/research/player-behavior.md](docs/research/player-behavior.md): the classic player behavior this project follows
 - [docs/research/stack.md](docs/research/stack.md): why Rust, and which crates
-- [docs/PROGRESS.md](docs/PROGRESS.md): what is done, what was verified and what remains
