@@ -105,6 +105,8 @@ pub struct Geometry {
     pub controls: Rect,
     /// Cells per digit of the time.
     pub digit_width: u16,
+    /// Whether the sliders have room for their names.
+    pub labels: bool,
 }
 
 impl Geometry {
@@ -132,8 +134,9 @@ impl Geometry {
         let right_width = inner.width.saturating_sub(right_x);
         let (info_row, slider_row) = if vis_rows == 2 { (2, 4) } else { (1, 3) };
 
-        // The sliders share what the equalizer and playlist buttons leave.
-        let toggles = right_width >= 30;
+        // The equalizer and playlist buttons sit beside the sliders while the sliders
+        // can keep their names; in a narrower pane they move down to the other buttons.
+        let toggles = right_width > 20 + TOGGLES_WIDTH;
         let room = if toggles { right_width - TOGGLES_WIDTH - 1 } else { right_width };
         let labels = if room >= 20 { 4 } else { 0 };
         let cells = room.saturating_sub(2 * labels + 1);
@@ -160,6 +163,7 @@ impl Geometry {
             seek: rect(0, well_rows, inner.width, 1),
             controls: rect(0, well_rows + 1, inner.width, 1),
             digit_width: if well_width >= WELL_WIDE { 4 } else { 3 },
+            labels: labels > 0,
         }
     }
 
@@ -293,27 +297,37 @@ pub fn render(buf: &mut Buffer, area: Rect, view: &MainView, theme: &Theme, hits
 }
 
 fn render_info(buf: &mut Buffer, area: Rect, view: &MainView, theme: &Theme) {
+    let khz = view.khz.map(|k| k.min(999));
+    if area.width < 27 {
+        // No room for the displays: the bare numbers.
+        let facts = [view.kbps.map(|v| format!("{v}kbps")), khz.map(|v| format!("{v}kHz"))];
+        let text = facts.into_iter().flatten().collect::<Vec<_>>().join(" ");
+        widgets::put(buf, area, area.x, area.y, &widgets::fit(&text, area.width as usize), theme.accent());
+        return;
+    }
     let readout = |value: Option<u32>, width: usize| match value {
-        Some(v) => format!("{v:>width$} "),
-        None => " ".repeat(width + 1),
+        Some(v) => format!(" {v:>width$} "),
+        None => " ".repeat(width + 2),
     };
     let mut x = area.x;
-    for (value, unit) in [(readout(view.kbps, 4), " kbps "), (readout(view.khz.map(|k| k.min(999)), 3), " kHz")] {
+    for (value, unit) in [(readout(view.kbps, 4), " kbps "), (readout(khz, 2), " kHz")] {
         x += widgets::put(buf, area, x, area.y, &value, theme.on_well(theme.accent));
         x += widgets::put(buf, area, x, area.y, unit, theme.base());
     }
     let mono = view.channels == Some(1);
     let stereo = view.channels.is_some_and(|c| c >= 2);
-    // Right-aligned when there is room, as on the classic display; otherwise it follows on.
-    let words = "mono stereo".len() as u16;
-    if area.right().saturating_sub(words) > x {
-        x = area.right() - words;
-    } else {
-        x += 1;
+    // Both words when there is room, as on the classic display; otherwise the lit one.
+    let words: &[(&str, bool)] = match (area.right().saturating_sub(x) >= 12, mono, stereo) {
+        (true, ..) => &[("mono", mono), ("stereo", stereo)],
+        (false, true, _) => &[("mono", true)],
+        (false, _, true) => &[("stereo", true)],
+        (false, false, false) => &[],
+    };
+    let width: u16 = words.iter().map(|(word, _)| word.len() as u16 + 1).sum::<u16>().saturating_sub(1);
+    let mut x = area.right().saturating_sub(width).max(x);
+    for (word, lit) in words {
+        x += widgets::put(buf, area, x, area.y, word, theme.toggle(*lit)) + 1;
     }
-    x += widgets::put(buf, area, x, area.y, "mono", theme.toggle(mono));
-    x += widgets::put(buf, area, x, area.y, " ", theme.base());
-    widgets::put(buf, area, x, area.y, "stereo", theme.toggle(stereo));
 }
 
 fn render_sliders(buf: &mut Buffer, g: &Geometry, view: &MainView, theme: &Theme, hits: &mut HitMap) {
@@ -327,8 +341,8 @@ fn render_sliders(buf: &mut Buffer, g: &Geometry, view: &MainView, theme: &Theme
         if area.width == 0 {
             continue;
         }
-        if area.x >= inner.x + 4 && buf[(area.x - 1, area.y)].bg != theme.well {
-            widgets::put(buf, inner, area.x - 4, area.y, label, theme.dim());
+        if g.labels {
+            widgets::put(buf, inner, area.x.saturating_sub(4), area.y, label, theme.dim());
         }
         widgets::hslider(buf, area, value, value_slider(theme, color));
         hits.push(area, target);
@@ -358,17 +372,21 @@ fn render_controls(buf: &mut Buffer, area: Rect, g: &Geometry, view: &MainView, 
     let buttons_width: u16 = buttons.iter().map(|(label, _, gap)| widgets::tile_width(label) + gap).sum::<u16>() - 1;
     let long = [("SHUFFLE", view.shuffle, Target::Shuffle), ("REPEAT", view.repeat, Target::Repeat)];
     let short = [("SHUF", view.shuffle, Target::Shuffle), ("REP", view.repeat, Target::Repeat)];
-    let toggles_width = |set: &[(&str, bool, Target); 2]| -> u16 {
-        set.iter().map(|(label, ..)| widgets::led_tile_width(label) + 1).sum::<u16>() - 1
-    };
-    let mut toggles: Vec<(&str, bool, Target)> =
-        if area.width >= buttons_width + 2 + toggles_width(&long) { long.to_vec() } else { short.to_vec() };
-    // The equalizer and playlist buttons come down here when there was no room above.
     let extra = [("EQ", view.equalizer_shown, Target::ToggleEqualizer), ("PL", view.playlist_shown, Target::TogglePlaylist)];
-    if g.toggles.width == 0 && area.width >= buttons_width + 2 + toggles_width(&short) + 1 + toggles_width(&extra) {
-        toggles.extend(extra);
+    let width_of = |set: &[(&str, bool, Target)]| -> u16 {
+        set.iter().map(|(label, ..)| widgets::led_tile_width(label) + 1).sum::<u16>().saturating_sub(1)
+    };
+    // The equalizer and playlist buttons come down here when there was no room above.
+    // The widest set that leaves the transport buttons whole is drawn; when none does,
+    // the short one is, and buttons give way.
+    let mut sets = vec![long.to_vec(), short.to_vec()];
+    if g.toggles.width == 0 {
+        sets.insert(0, [long, extra].concat());
+        sets.insert(1, [short, extra].concat());
     }
-    let width: u16 = toggles.iter().map(|(label, ..)| widgets::led_tile_width(label) + 1).sum::<u16>() - 1;
+    let room = area.width.saturating_sub(buttons_width + 2);
+    let toggles = sets.into_iter().find(|set| width_of(set) <= room).unwrap_or_else(|| short.to_vec());
+    let width = width_of(&toggles);
     let toggles_fit = area.width >= width;
     let toggles_x = area.right().saturating_sub(width).max(area.x);
 
@@ -525,7 +543,7 @@ mod tests {
                 "╒══════════════════════════════════ AMPLINE ═══════════════════════════════ ▴ ═╕",
                 "│O  ▶               ┏━━┓    ┃ ▪ ┏━━┓ ━━━┓   3. Example Artist - Example Song ( │",
                 "│I                  ┃  ┃    ┃   ┃  ┃    ┃                                      │",
-                "│V                  ┗━━┛    ┃ ▪ ┗━━┛    ┃   192  kbps  44  kHz      mono stereo│",
+                "│V                  ┗━━┛    ┃ ▪ ┗━━┛    ┃    192  kbps  44  kHz     mono stereo│",
                 "│   ▄                                                                          │",
                 "│   ▄ ▄                                    VOL ━━━━━━━━██ BAL ━▐█▌━ ■ EQ  □ PL │",
                 "│━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━████━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━│",
@@ -545,7 +563,7 @@ mod tests {
             vec![
                 "╒══════════════════════════════════ AMPLINE ═══════════════════════════════ ▴ ═╕",
                 "│O  ▶               ┏━━┓    ┃ ▪ ┏━━┓ ━━━┓   3. Example Artist - Example Song ( │",
-                "│I                  ┃  ┃    ┃   ┃  ┃    ┃   192  kbps  44  kHz      mono stereo│",
+                "│I                  ┃  ┃    ┃   ┃  ┃    ┃    192  kbps  44  kHz     mono stereo│",
                 "│V                  ┗━━┛    ┃ ▪ ┗━━┛    ┃                                      │",
                 "│   ▄ ▄                                    VOL ━━━━━━━━██ BAL ━▐█▌━ ■ EQ  □ PL │",
                 "│━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━████━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━│",
@@ -772,7 +790,25 @@ mod tests {
         let g = Geometry::new(buf.area);
         assert_eq!(g.digit_width, 3);
         assert_eq!(g.spectrum_bars(), 12);
-        assert!(g.volume.width > 0 && g.toggles.width == 0, "{g:?}");
+        assert!(g.volume.width > 0 && g.toggles.width == 0 && !g.labels, "{g:?}");
+        // There is no room for the displays of the track facts, only for the numbers.
+        assert!(lines(&buf)[2].ends_with(" 192kbps 44kHz │"), "{}", lines(&buf)[2]);
+        let display: String = lines(&buf)[4].chars().take(1 + g.well.right() as usize).collect();
+        assert!(!display.contains("VOL"), "nothing is written over the display: {display}");
+    }
+
+    #[test]
+    fn a_middling_pane_moves_the_window_buttons_down_and_keeps_the_slider_names() {
+        let view = sample_view(&[]);
+        let (buf, hits) = draw(60, 8, &view);
+        let rows = lines(&buf);
+        let g = Geometry::new(buf.area);
+        assert!(g.labels && g.toggles.width == 0, "{g:?}");
+        assert!(rows[4].contains(" VOL ━") && rows[4].contains(" BAL ━"), "{}", rows[4]);
+        assert!(rows[6].ends_with("■ SHUF  □ REP  ■ EQ  □ PL │"), "{}", rows[6]);
+        assert!(hits.area_of(Target::TogglePlaylist).is_some());
+        // The lit word alone when both do not fit.
+        assert!(rows[2].ends_with("kHz    stereo│") && !rows[2].contains("mono"), "{}", rows[2]);
     }
 
     #[test]

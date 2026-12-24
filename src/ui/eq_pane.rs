@@ -3,7 +3,7 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 
 use super::hit::{HitMap, Target};
 use super::layout::Pane;
@@ -259,23 +259,27 @@ fn render_scale(buf: &mut Buffer, area: Rect, theme: &Theme, hits: &mut HitMap) 
 }
 
 /// Draws one slider in the middle column of its slot. The whole groove takes the color
-/// of the gain. The thumb is a block whose top edge marks the gain in eighths of a row.
+/// of the gain. The thumb is one row high and moves in eighths of a row: between rows
+/// its upper part is a block in the row above and its lower part is the row below
+/// drawn in reverse around the gap under the thumb.
 fn render_slider(buf: &mut Buffer, slot: Rect, db: f32, enabled: bool, theme: &Theme) {
     let x = column(slot);
-    let steps = slot.height * 8 - 1;
     let value = (db + EQ_MAX_DB) / (2.0 * EQ_MAX_DB);
-    let level = (value * f32::from(steps)).round() as u16;
-    let knob = slot.height - 1 - level / 8;
     let style = |color| Style::new().fg(if enabled { color } else { theme.dim }).bg(theme.bg);
     for row in 0..slot.height {
-        if row == knob {
-            let symbol = KNOBS[usize::from(level % 8)];
-            let wide = slot.width >= 3 && x > slot.x;
-            for cx in if wide { x - 1..=x + 1 } else { x..=x } {
-                widgets::put(buf, slot, cx, slot.y + row, symbol, style(theme.knob));
-            }
+        widgets::put(buf, slot, x, slot.y + row, "┃", style(theme.ramp(value)));
+    }
+    // The bottom edge of the thumb, in eighths of a row above the bottom of the slider.
+    let edge = (value * f32::from((slot.height - 1) * 8)).round() as u16;
+    let (row, part) = (slot.bottom() - 1 - edge / 8, usize::from(edge % 8));
+    let thumb = style(theme.knob);
+    let wide = slot.width >= 3 && x > slot.x;
+    for cx in if wide { x - 1..=x + 1 } else { x..=x } {
+        if part == 0 {
+            widgets::put(buf, slot, cx, row, "█", thumb);
         } else {
-            widgets::put(buf, slot, x, slot.y + row, "┃", style(theme.ramp(value)));
+            widgets::put(buf, slot, cx, row, KNOBS[part - 1], thumb.add_modifier(Modifier::REVERSED));
+            widgets::put(buf, slot, cx, row - 1, KNOBS[part - 1], thumb);
         }
     }
 }
@@ -376,12 +380,17 @@ mod tests {
 
         let g = Geometry::new(buf.area);
         assert_eq!(slider_column(&buf, g.bands[0]), ["█", "┃", "┃", "┃", "┃"]);
-        assert_eq!(slider_column(&buf, g.bands[1]), ["┃", "┃", "▅", "┃", "┃"]);
-        assert_eq!(slider_column(&buf, g.bands[2]), ["┃", "┃", "┃", "┃", "▁"]);
+        assert_eq!(slider_column(&buf, g.bands[1]), ["┃", "┃", "█", "┃", "┃"]);
+        assert_eq!(slider_column(&buf, g.bands[2]), ["┃", "┃", "┃", "┃", "█"]);
         // The thumb is three cells wide; the groove is one.
         let (x, y) = (column(g.bands[1]), g.bands[1].y);
-        assert_eq!([buf[(x - 1, y + 2)].symbol(), buf[(x + 1, y + 2)].symbol()], ["▅", "▅"]);
+        assert_eq!([buf[(x - 1, y + 2)].symbol(), buf[(x + 1, y + 2)].symbol()], ["█", "█"]);
         assert_eq!([buf[(x - 1, y + 1)].symbol(), buf[(x + 1, y + 1)].symbol()], [" ", " "]);
+        // Between rows the thumb is split: +3.5 dB is 5 eighths above the middle row.
+        let x = column(g.bands[3]);
+        assert_eq!(slider_column(&buf, g.bands[3]), ["┃", "▅", "▅", "┃", "┃"]);
+        assert!(buf[(x, y + 2)].modifier.contains(Modifier::REVERSED), "the lower cell shows the gap under the thumb");
+        assert!(!buf[(x, y + 1)].modifier.contains(Modifier::REVERSED));
     }
 
     #[test]
