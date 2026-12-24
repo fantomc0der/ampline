@@ -1,3 +1,4 @@
 /target
 /.cruise
 *.bak
+/.claude/worktrees
