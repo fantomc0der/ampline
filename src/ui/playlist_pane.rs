@@ -1,12 +1,10 @@
-//! The playlist pane: one row per entry with its play marker, position, title and length,
-//! a scrollbar, and a footer with buttons and the selected and total time.
+//! The playlist pane: one row per entry with its position, title and length, a
+//! scrollbar, and a footer with the menu buttons and the selected and total time.
 
 use std::time::Duration;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
-use ratatui::widgets::{Block, Widget};
 
 use super::action::{Action, DialogKind, MenuKind};
 use super::hit::{HitMap, Target};
@@ -22,8 +20,6 @@ pub struct PlaylistView<'a> {
     /// Index of the first visible row.
     pub scroll: usize,
     pub focused: bool,
-    /// True while a track is playing or paused, so the current entry gets the play marker.
-    pub active: bool,
 }
 
 impl std::fmt::Debug for PlaylistView<'_> {
@@ -32,7 +28,6 @@ impl std::fmt::Debug for PlaylistView<'_> {
             .field("entries", &self.playlist.len())
             .field("scroll", &self.scroll)
             .field("focused", &self.focused)
-            .field("active", &self.active)
             .finish()
     }
 }
@@ -70,18 +65,17 @@ pub fn scroll_by(scroll: usize, delta: isize, rows: usize, len: usize) -> usize 
     scroll.min(last).saturating_add_signed(delta).min(last)
 }
 
-/// The footer buttons, left to right, with the action each one performs.
+/// The footer buttons with the menu each one opens. The last one sits on the right.
 pub fn buttons() -> Vec<(&'static str, Action)> {
     [
-        ("Add", DialogKind::AddFiles),
-        ("Dir", DialogKind::AddFolder),
-        ("URL", DialogKind::AddUrl),
-        ("Load", DialogKind::LoadPlaylist),
-        ("Save", DialogKind::SavePlaylist),
-        ("Menu", DialogKind::Menu(MenuKind::Playlist)),
+        ("ADD", MenuKind::Add),
+        ("REM", MenuKind::Remove),
+        ("SEL", MenuKind::Select),
+        ("MISC", MenuKind::Misc),
+        ("LIST", MenuKind::List),
     ]
     .into_iter()
-    .map(|(label, dialog)| (label, Action::OpenDialog(dialog)))
+    .map(|(label, menu)| (label, Action::OpenDialog(DialogKind::Menu(menu))))
     .collect()
 }
 
@@ -91,20 +85,25 @@ pub fn render(buf: &mut Buffer, area: Rect, view: &PlaylistView, theme: &Theme, 
     if area.width < 2 || area.height < 2 {
         return;
     }
-    widgets::fill(buf, area, theme.base());
-    Block::bordered()
-        .title(format!(" playlist · {} ", view.playlist.len()))
-        .border_style(theme.border(view.focused))
-        .title_style(theme.border(view.focused))
-        .style(theme.base())
-        .render(area, buf);
+    widgets::window(buf, area, "PLAYLIST EDITOR", view.focused, theme);
     hits.push(area, Target::Pane(Pane::Playlist));
+    hits.push(Rect { height: 1, ..area }, Target::TitleBar(Pane::Playlist));
+    if let Some(mark) = widgets::title_mark(buf, area, "×", view.focused, theme) {
+        hits.push(mark, Target::Close(Pane::Playlist));
+    }
+    let len = view.playlist.len();
+    let count = format!(" {len} {} ", if len == 1 { "track" } else { "tracks" });
+    if area.width as usize >= count.len() + 6 {
+        widgets::put(buf, area, area.x + 2, area.bottom() - 1, &count, theme.border(view.focused));
+    }
 
     let inner = Rect::new(area.x + 1, area.y + 1, area.width - 2, area.height - 2);
     if inner.width == 0 || inner.height == 0 {
         return;
     }
-    render_list(buf, inner, visible_rows(area), view, theme, hits);
+    let rows = visible_rows(area);
+    widgets::fill(buf, Rect { height: rows as u16, ..inner }, theme.on_well(theme.list));
+    render_list(buf, inner, rows, view, theme, hits);
     render_footer(buf, Rect::new(inner.x, inner.bottom() - 1, inner.width, 1), view.playlist, theme, hits);
 }
 
@@ -115,8 +114,8 @@ fn render_list(buf: &mut Buffer, inner: Rect, rows: usize, view: &PlaylistView, 
         return;
     }
     if len == 0 {
-        let hint = widgets::fit_ellipsis(HINT, inner.width as usize);
-        widgets::put(buf, inner, inner.x, inner.y, &hint, theme.dim());
+        let hint = widgets::fit_ellipsis(HINT, inner.width.saturating_sub(1) as usize);
+        widgets::put(buf, inner, inner.x + 1, inner.y, &hint, theme.on_well(theme.dim));
         return;
     }
     let scroll = view.scroll.min(last_scroll(rows, len));
@@ -145,20 +144,13 @@ fn render_row(
     theme: &Theme,
 ) {
     let playlist = view.playlist;
-    let current = playlist.current() == Some(index);
-    let mut style = if entry.selected { theme.selection() } else { theme.base() };
-    if current {
-        style = style.fg(theme.current).add_modifier(Modifier::BOLD);
-    }
+    // The current entry is told by its color and weight alone, as the selection is by
+    // its background.
+    let style = theme.row(entry.selected, playlist.current() == Some(index));
     widgets::fill(buf, row, style);
 
-    let marker = match (current, view.active) {
-        (true, true) => "▶",
-        (true, false) => "·",
-        (false, _) => " ",
-    };
     let cursor = if view.focused && playlist.cursor() == index { "›" } else { " " };
-    let head = format!("{marker}{cursor}{:>index_width$}. ", index + 1);
+    let head = format!("{cursor}{:>index_width$}. ", index + 1);
     let queued = playlist.queue_position(entry.id).map(|p| format!("[{}]", p + 1));
     let time = entry.duration.map(|d| widgets::format_time(d.as_secs()));
     let mut tail = [queued, time].into_iter().flatten().collect::<Vec<_>>().join(" ");
@@ -188,7 +180,7 @@ fn render_scrollbar(buf: &mut Buffer, area: Rect, scroll: usize, len: usize, the
     let top = (scroll * (rows - thumb) + last / 2) / last;
     for i in 0..rows {
         let (symbol, color) = if i >= top && i < top + thumb { ("█", theme.rail) } else { ("│", theme.track) };
-        widgets::put(buf, area, area.x, area.y + i as u16, symbol, Style::new().fg(color).bg(theme.bg));
+        widgets::put(buf, area, area.x, area.y + i as u16, symbol, theme.on_well(color));
     }
 }
 
@@ -200,20 +192,35 @@ fn readout((length, unknown): (Duration, bool)) -> String {
     text
 }
 
+/// Draws the footer: the menu buttons on the left, then the selected and total time in
+/// a small display, and the list button on the right. A narrow footer keeps the time
+/// and drops buttons, the left ones first from their right end.
 fn render_footer(buf: &mut Buffer, area: Rect, playlist: &Playlist, theme: &Theme, hits: &mut HitMap) {
-    let times = format!("{}/{}", readout(playlist.selected_duration()), readout(playlist.total_duration()));
-    let times_x = area.right().saturating_sub(times.len() as u16).max(area.x);
-    widgets::put(buf, area, times_x, area.y, &times, theme.base());
+    let mut buttons = buttons();
+    let last = buttons.len() - 1;
+    let (list_label, _) = buttons.remove(last);
+    let list_width = widgets::tile_width(list_label);
+
+    let times = format!(" {}/{} ", readout(playlist.selected_duration()), readout(playlist.total_duration()));
+    let times_width = times.len() as u16;
+    let list_fits = area.width >= times_width + 1 + list_width;
+    let times_end = if list_fits { area.right() - list_width - 1 } else { area.right() };
+    let times_x = times_end.saturating_sub(times_width).max(area.x);
+    widgets::put(buf, area, times_x, area.y, &times, theme.on_well(theme.accent));
+    if list_fits {
+        let x = area.right() - list_width;
+        widgets::tile(buf, area, x, area.y, list_label, theme.tile(false));
+        hits.push(Rect::new(x, area.y, list_width, 1), Target::PlaylistButton(last));
+    }
 
     let mut x = area.x;
-    for (i, (label, _)) in buttons().into_iter().enumerate() {
-        let text = format!("[{label}]");
-        let width = text.len() as u16;
+    for (i, (label, _)) in buttons.into_iter().enumerate() {
+        let width = widgets::tile_width(label);
         // A blank cell is kept between the last button and the readout.
         if x.saturating_add(width) >= times_x {
             break;
         }
-        widgets::put(buf, area, x, area.y, &text, theme.base());
+        widgets::tile(buf, area, x, area.y, label, theme.tile(false));
         hits.push(Rect::new(x, area.y, width, 1), Target::PlaylistButton(i));
         x += width + 1;
     }
@@ -258,7 +265,7 @@ mod tests {
     }
 
     fn view(playlist: &Playlist) -> PlaylistView<'_> {
-        PlaylistView { playlist, scroll: 0, focused: true, active: true }
+        PlaylistView { playlist, scroll: 0, focused: true }
     }
 
     fn draw(w: u16, h: u16, view: &PlaylistView) -> (Buffer, HitMap) {
@@ -274,36 +281,37 @@ mod tests {
     }
 
     #[test]
-    fn full_pane_shows_rows_markers_queue_and_readout() {
+    fn full_pane_shows_rows_queue_count_and_readout() {
         let playlist = sample();
         let (buf, _) = draw(60, 10, &view(&playlist));
         let blank = format!("│{:58}│", "");
         assert_eq!(
             lines(&buf),
             vec![
-                format!("┌ playlist · 3 {}┐", "─".repeat(44)),
-                format!("│{:<54}3:05│", " ›1. Alpha"),
-                format!("│{:<54}1:00│", "▶ 2. Beta"),
-                format!("│{:<47}[1] 1:02:05│", "  3. Gamma"),
+                format!("╒{} PLAYLIST EDITOR {} × ═╕", "═".repeat(20), "═".repeat(17)),
+                format!("│{:<54}3:05│", "›1. Alpha"),
+                format!("│{:<54}1:00│", " 2. Beta"),
+                format!("│{:<47}[1] 1:02:05│", " 3. Gamma"),
                 blank.clone(),
                 blank.clone(),
                 blank.clone(),
                 blank,
-                format!("│{:<46}3:05/1:06:10│", "[Add] [Dir] [URL] [Load] [Save] [Menu]"),
-                format!("└{}┘", "─".repeat(58)),
+                format!("│{:<37} 3:05/1:06:10   LIST │", " ADD   REM   SEL   MISC "),
+                format!("└─ 3 tracks {}┘", "─".repeat(47)),
             ]
         );
+        let (buf, _) = draw(60, 10, &view(&numbered(1)));
+        assert!(lines(&buf)[9].starts_with("└─ 1 track ─"));
     }
 
     #[test]
-    fn marker_and_cursor_follow_activity_and_focus() {
+    fn the_cursor_mark_shows_only_with_focus() {
         let playlist = sample();
         let mut v = view(&playlist);
-        v.active = false;
         v.focused = false;
         let (buf, _) = draw(60, 10, &v);
-        assert!(lines(&buf)[1].starts_with("│  1. Alpha"));
-        assert!(lines(&buf)[2].starts_with("│· 2. Beta"));
+        assert!(lines(&buf)[1].starts_with("│ 1. Alpha"));
+        assert!(lines(&buf)[2].starts_with("│ 2. Beta"));
     }
 
     #[test]
@@ -313,13 +321,15 @@ mod tests {
         let (buf, _) = draw(60, 10, &view(&playlist));
         for x in 1..59 {
             assert_eq!(buf[(x, 1)].bg, theme.selection_bg, "column {x}");
-            assert_eq!(buf[(x, 2)].bg, theme.bg);
+            assert_eq!(buf[(x, 2)].bg, theme.well);
             assert_eq!(buf[(x, 2)].fg, theme.current);
-            assert!(buf[(x, 2)].modifier.contains(Modifier::BOLD));
+            assert!(buf[(x, 2)].modifier.contains(ratatui::style::Modifier::BOLD));
+            assert_eq!(buf[(x, 5)].bg, theme.well, "the list is a display down to the footer");
         }
-        assert_eq!(buf[(5, 1)].fg, theme.selection_fg);
-        assert_eq!(buf[(5, 3)].fg, theme.text);
-        assert_eq!(buf[(5, 3)].bg, theme.bg);
+        assert_eq!(buf[(5, 1)].fg, theme.list_selected);
+        assert_eq!(buf[(5, 3)].fg, theme.list);
+        assert_eq!(buf[(5, 3)].bg, theme.well);
+        assert_eq!(buf[(30, 8)].bg, theme.bg, "the footer is on the body");
 
         playlist.select_only(1);
         let (buf, _) = draw(60, 10, &view(&playlist));
@@ -336,18 +346,21 @@ mod tests {
         assert_eq!(target(&hits, 1, 1), Some(Target::PlaylistRow(10)));
         assert_eq!(target(&hits, 57, 7), Some(Target::PlaylistRow(16)));
         assert_eq!(target(&hits, 58, 1), Some(Target::Pane(Pane::Playlist)), "scrollbar is not a row");
-        assert_eq!(target(&hits, 0, 0), Some(Target::Pane(Pane::Playlist)));
+        assert_eq!(target(&hits, 0, 1), Some(Target::Pane(Pane::Playlist)));
+        assert_eq!(target(&hits, 10, 0), Some(Target::TitleBar(Pane::Playlist)));
+        assert_eq!(target(&hits, 56, 0), Some(Target::Close(Pane::Playlist)));
         assert_eq!(target(&hits, 60, 0), None);
 
         let footer: Vec<char> = lines(&buf)[8].chars().collect();
         for (i, (label, _)) in buttons().iter().enumerate() {
             let area = hits.area_of(Target::PlaylistButton(i)).unwrap();
             let drawn: String = footer[area.x as usize..area.right() as usize].iter().collect();
-            assert_eq!(drawn, format!("[{label}]"));
+            assert_eq!(drawn, format!(" {label} "));
             assert_eq!(area.y, 8);
         }
         assert_eq!(hits.area_of(Target::PlaylistButton(buttons().len())), None);
-        assert_eq!(buttons()[0].1, Action::OpenDialog(DialogKind::AddFiles));
+        assert_eq!(hits.area_of(Target::PlaylistButton(4)).unwrap().right(), 59, "the list button is on the right");
+        assert_eq!(buttons()[0].1, Action::OpenDialog(DialogKind::Menu(MenuKind::Add)));
     }
 
     #[test]
@@ -361,9 +374,13 @@ mod tests {
     fn narrow_footer_drops_buttons_before_the_readout() {
         let playlist = sample();
         let (buf, hits) = draw(30, 6, &view(&playlist));
-        assert_eq!(lines(&buf)[4], "│[Add] [Dir]     3:05/1:06:10│");
-        assert!(hits.area_of(Target::PlaylistButton(1)).is_some());
-        assert!(hits.area_of(Target::PlaylistButton(2)).is_none());
+        assert_eq!(lines(&buf)[4], "│ ADD    3:05/1:06:10   LIST │");
+        assert!(hits.area_of(Target::PlaylistButton(0)).is_some());
+        assert!(hits.area_of(Target::PlaylistButton(1)).is_none());
+        assert!(hits.area_of(Target::PlaylistButton(4)).is_some());
+        let (buf, hits) = draw(20, 6, &view(&playlist));
+        assert_eq!(lines(&buf)[4], "│     3:05/1:06:10 │");
+        assert!(hits.area_of(Target::PlaylistButton(4)).is_none());
     }
 
     #[test]
@@ -371,8 +388,9 @@ mod tests {
         let playlist = list(Vec::new());
         let (buf, hits) = draw(60, 10, &view(&playlist));
         assert!(lines(&buf)[1].contains(HINT));
-        assert_eq!(buf[(1, 1)].fg, theme::by_name("classic").dim);
-        assert!(lines(&buf)[8].ends_with("0:00/0:00│"));
+        assert_eq!(buf[(2, 1)].fg, theme::by_name("classic").dim);
+        assert!(lines(&buf)[8].ends_with("0:00/0:00   LIST │"));
+        assert!(lines(&buf)[9].starts_with("└─ 0 tracks ─"));
         assert_eq!(target(&hits, 3, 1), Some(Target::Pane(Pane::Playlist)));
     }
 
@@ -426,11 +444,11 @@ mod tests {
         let mut playlist = list(vec![entry("Known", Some(200)), entry("Radio", None)]);
         playlist.select_only(0);
         let (buf, _) = draw(60, 10, &view(&playlist));
-        assert_eq!(lines(&buf)[2], format!("│{:<58}│", "  2. Radio"));
-        assert!(lines(&buf)[8].ends_with("3:20/3:20+│"));
+        assert_eq!(lines(&buf)[2], format!("│{:<58}│", " 2. Radio"));
+        assert!(lines(&buf)[8].ends_with("3:20/3:20+   LIST │"));
         playlist.select_all();
         let (buf, _) = draw(60, 10, &view(&playlist));
-        assert!(lines(&buf)[8].ends_with("3:20+/3:20+│"));
+        assert!(lines(&buf)[8].ends_with("3:20+/3:20+   LIST │"));
     }
 
     #[test]

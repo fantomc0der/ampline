@@ -408,7 +408,6 @@ impl App {
                 playlist,
                 scroll: self.scroll,
                 focused: self.focus == Pane::Playlist && self.dialog.is_none(),
-                active: state != PlayState::Stopped && self.player.playing_index().is_some(),
             };
             playlist_pane::render(buf, rect, &view, &self.theme, &mut self.hits);
         }
@@ -1601,7 +1600,7 @@ mod tests {
         assert!(text.contains("1. 1 (0:03)"));
         assert_eq!(lit(&mut rig), 0, "the time is dark while stopped");
         assert!(rig.screen(80, 30)[1].contains("▪"), "but its colon shows");
-        assert!(text.contains("playlist · 4"));
+        assert!(text.contains("PLAYLIST EDITOR") && text.contains("─ 4 tracks ─"));
 
         rig.press(KeyCode::Char('x'));
         rig.run_until_audible();
@@ -1616,7 +1615,7 @@ mod tests {
         assert!(display.chars().any(|c| "▁▂▃▄▅▆▇█".contains(c)), "spectrum bars: {display}");
         assert!(rows[6].contains("█"), "seek bar: {}", rows[6]);
         assert!(rows[7].contains("SHUFFLE") && rows[7].contains("REPEAT"));
-        assert!(rows[20].contains("▶ 1. 1"), "current track marker: {}", rows[20]);
+        assert!(rows[20].starts_with("│ 1. 1 "), "the first entry: {}", rows[20]);
         assert!(rows[20].ends_with("0:03│"));
         assert!(rows[28].contains("/0:12"), "total time in the footer: {}", rows[28]);
 
@@ -1700,7 +1699,7 @@ mod tests {
         assert_eq!(rig.app.layout().main.height, 1);
         let rows = rig.screen(80, 40);
         assert!(rows[0].contains("1. 1 (0:03)"), "{}", rows[0]);
-        assert!(rows[1].contains("playlist"), "the playlist moves up under the bar: {}", rows[1]);
+        assert!(rows[1].contains("PLAYLIST EDITOR"), "the playlist moves up under the bar: {}", rows[1]);
         rig.key(KeyCode::Char('w'), KeyModifiers::CONTROL);
         assert!(!rig.app.layout().compact);
 
@@ -1893,7 +1892,13 @@ mod tests {
         assert_eq!(rig.app.player.state(), PlayState::Playing);
         assert_eq!(rig.app.player.playlist.current(), Some(2));
         let text = rig.screen(80, 31);
-        assert!(text.iter().any(|row| row.starts_with("│▶") && row.contains(" 3. Song 3") && row.contains("1:01")), "current marker, index, title and time:\n{}", text.join("\n"));
+        assert!(text.iter().any(|row| row.contains(" 3. Song 3 ") && row.contains("1:01")), "index, title and time:\n{}", text.join("\n"));
+        // The entry being played is told by its color.
+        let playing = at(&rig, 2);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 80, 31));
+        let full = buf.area;
+        rig.app.draw(&mut buf, full, rig.t);
+        assert_eq!(buf[(playing.x + 4, playing.y)].fg, theme::by_name("classic").current);
         // Two slow clicks are not a double click.
         let r3 = at(&rig, 3);
         rig.click(r3.x, r3.y);
@@ -1909,10 +1914,19 @@ mod tests {
         rig.key(KeyCode::Char('a'), KeyModifiers::CONTROL);
         assert_eq!(selected(&rig).len(), 39);
 
-        // Footer buttons open their dialogs.
+        // Each footer button opens its menu right above itself.
         rig.screen(80, 31);
+        let button = rig.area(Target::PlaylistButton(2));
         rig.click_on(Target::PlaylistButton(2));
-        assert_eq!(rig.app.dialog(), Some(DialogKind::AddUrl));
+        assert_eq!(rig.app.dialog(), Some(DialogKind::Menu(MenuKind::Select)));
+        rig.screen(80, 31);
+        let menu = rig.area(Target::Dialog);
+        assert_eq!((menu.x, menu.bottom()), (button.x, button.y));
+        rig.press(KeyCode::Char('n'));
+        assert_eq!(rig.app.dialog(), None);
+        assert_eq!(selected(&rig).len(), 0, "the menu's command ran");
+        rig.click_on(Target::PlaylistButton(4));
+        assert_eq!(rig.app.dialog(), Some(DialogKind::Menu(MenuKind::List)));
     }
 
     #[test]
