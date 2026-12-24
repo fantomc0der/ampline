@@ -17,7 +17,7 @@ use ratatui::crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdat
 use ratatui::crossterm::{execute, queue};
 use ratatui::layout::Rect;
 
-use super::action::{Action, DialogKind, HelpRow};
+use super::action::{Action, DialogKind, HelpRow, MenuKind};
 use super::dialogs::{Dialog, DialogContext, Outcome};
 use super::eq_pane::{self, EqView};
 use super::hit::{HitMap, Target};
@@ -100,6 +100,8 @@ pub struct App {
     /// Where a held seek bar points. The seek happens on release.
     seek_target: Option<f32>,
     last_click: Option<(Instant, u16, u16)>,
+    /// Where the menu being opened should appear: set while a mouse press is handled.
+    anchor: Option<(u16, u16)>,
     /// The button drawn pressed, and until when.
     pressed: Option<(Target, Instant)>,
     /// When playback was paused, which is where the blinking of the time starts.
@@ -116,6 +118,16 @@ fn falloff(speed: FalloffSpeed) -> Falloff {
         FalloffSpeed::Moderate => Falloff::Moderate,
         FalloffSpeed::Fast => Falloff::Fast,
         FalloffSpeed::Faster => Falloff::Faster,
+    }
+}
+
+fn next_speed(speed: FalloffSpeed) -> FalloffSpeed {
+    match speed {
+        FalloffSpeed::Slower => FalloffSpeed::Slow,
+        FalloffSpeed::Slow => FalloffSpeed::Moderate,
+        FalloffSpeed::Moderate => FalloffSpeed::Fast,
+        FalloffSpeed::Fast => FalloffSpeed::Faster,
+        FalloffSpeed::Faster => FalloffSpeed::Slower,
     }
 }
 
@@ -158,6 +170,7 @@ impl App {
             drag: None,
             seek_target: None,
             last_click: None,
+            anchor: None,
             pressed: None,
             paused_since: None,
             saved_theme: None,
@@ -403,6 +416,8 @@ impl App {
         if let Some(dialog) = self.dialog.as_mut() {
             let ctx = DialogContext {
                 playlist: &self.player.playlist,
+                config: &self.player.config,
+                anchor: self.anchor,
                 user_presets: &self.player.config.presets,
                 start_dir: &self.dialog_dir,
                 help: &self.help,
@@ -420,6 +435,8 @@ impl App {
         let mut dialog = self.dialog.take()?;
         let ctx = DialogContext {
             playlist: &self.player.playlist,
+            config: &self.player.config,
+            anchor: self.anchor,
             user_presets: &self.player.config.presets,
             start_dir: &self.dialog_dir,
             help: &self.help,
@@ -474,6 +491,8 @@ impl App {
         self.dialog = None;
         let ctx = DialogContext {
             playlist: &self.player.playlist,
+            config: &self.player.config,
+            anchor: self.anchor,
             user_presets: &self.player.config.presets,
             start_dir: &self.dialog_dir,
             help: &self.help,
@@ -600,6 +619,7 @@ impl App {
         let (x, y) = (mouse.column, mouse.row);
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => self.on_press(x, y, mouse.modifiers, now),
+            MouseEventKind::Down(MouseButton::Right) => self.on_context(x, y, now),
             MouseEventKind::Drag(MouseButton::Left) => self.on_drag(x, y, now),
             MouseEventKind::Up(MouseButton::Left) => self.on_release(now),
             MouseEventKind::ScrollUp => self.on_wheel(x, y, 1, now),
@@ -614,27 +634,88 @@ impl App {
             .is_some_and(|(at, cx, cy)| cx == x && cy == y && now.saturating_duration_since(at) <= DOUBLE_CLICK);
         self.last_click = if double { None } else { Some((now, x, y)) };
         self.drag = None;
-        let Some((target, rect)) = self.hits.at(x, y) else {
-            return;
-        };
-        if self.dialog.is_some() {
-            if let Target::DialogRow(index) = target {
-                let outcome = self.with_dialog(|dialog, ctx| dialog.click_row(index, double, ctx));
-                self.apply_outcome(outcome, now);
+        let hit = self.hits.at(x, y);
+        if let Some(kind) = self.dialog() {
+            match hit {
+                Some((Target::DialogRow(index), _)) => {
+                    let outcome = self.with_dialog(|dialog, ctx| dialog.click_row(index, double, ctx));
+                    self.apply_outcome(outcome, now);
+                }
+                Some((Target::Dialog, _)) => {}
+                // A press beside a menu puts it away; other dialogs stay until answered.
+                _ if matches!(kind, DialogKind::Menu(_)) => self.dialog = None,
+                _ => {}
             }
             return;
         }
-        let pane = [
+        let Some((target, rect)) = hit else {
+            return;
+        };
+        if let Some(pane) = self.pane_at(x, y) {
+            self.focus = pane;
+        }
+        let shift = modifiers.contains(KeyModifiers::SHIFT);
+        let ctrl = modifiers.contains(KeyModifiers::CONTROL);
+        // Menus open under the control that asked for them.
+        self.anchor = Some((rect.x, rect.y));
+        let action = self.press_action(target, rect, (x, y), (shift, ctrl), double, now);
+        if let Some(action) = action {
+            self.execute(action, now);
+        }
+        self.anchor = None;
+    }
+
+    fn pane_at(&self, x: u16, y: u16) -> Option<Pane> {
+        [
             (Some(self.layout.main), Pane::Main),
             (self.layout.equalizer, Pane::Equalizer),
             (self.layout.playlist, Pane::Playlist),
         ]
         .into_iter()
         .find(|(area, _)| area.is_some_and(|a| a.contains((x, y).into())))
-        .map(|(_, pane)| pane);
+        .map(|(_, pane)| pane)
+    }
+
+    /// The right button opens the menu of whatever is under the pointer, and puts an
+    /// open menu away.
+    fn on_context(&mut self, x: u16, y: u16, now: Instant) {
+        self.drag = None;
+        if let Some(kind) = self.dialog() {
+            if matches!(kind, DialogKind::Menu(_)) {
+                self.dialog = None;
+            }
+            return;
+        }
+        let Some((target, _)) = self.hits.at(x, y) else {
+            return;
+        };
+        let pane = self.pane_at(x, y);
         if let Some(pane) = pane {
             self.focus = pane;
         }
+        let kind = match (target, pane) {
+            (Target::Visualizer | Target::VisMenu, _) => MenuKind::Visualizer,
+            (_, Some(Pane::Playlist)) => MenuKind::Playlist,
+            _ => MenuKind::Main,
+        };
+        self.anchor = Some((x, y));
+        self.execute(Action::OpenDialog(DialogKind::Menu(kind)), now);
+        self.anchor = None;
+    }
+
+    /// What a press of the left button on a control does, or `None` when the press
+    /// was dealt with here. Shift and Ctrl give the transport buttons their second and
+    /// third meanings.
+    fn press_action(
+        &mut self,
+        target: Target,
+        rect: Rect,
+        (x, y): (u16, u16),
+        (shift, ctrl): (bool, bool),
+        double: bool,
+        now: Instant,
+    ) -> Option<Action> {
+        let menu = |kind| Action::OpenDialog(DialogKind::Menu(kind));
         let action = match target {
             Target::Seek | Target::Volume | Target::Balance | Target::EqPreamp | Target::EqBand(_) => {
                 match target {
@@ -644,23 +725,33 @@ impl App {
                 }
                 self.drag = Some(Drag::Slider(target, rect));
                 self.slide(target, rect, x, y, now);
-                return;
+                return None;
             }
-            Target::Pane(_) | Target::Dialog | Target::DialogRow(_) => return,
+            Target::Pane(_) | Target::Dialog | Target::DialogRow(_) => return None,
             Target::TitleBar(Pane::Main) if double => Action::ToggleCompact,
-            Target::TitleBar(_) => return,
+            Target::TitleBar(_) => return None,
             Target::Shade => Action::ToggleCompact,
             Target::Close(Pane::Equalizer) => Action::ToggleEqualizer,
             Target::Close(Pane::Playlist) => Action::TogglePlaylist,
-            Target::Close(Pane::Main) => return,
-            Target::MainMenu => Action::OpenDialog(DialogKind::Help),
+            Target::Close(Pane::Main) => return None,
+            Target::MainMenu => menu(MenuKind::Main),
             Target::FileInfo => Action::OpenDialog(DialogKind::FileInfo),
-            Target::VisMenu => Action::CycleVisualizer,
+            Target::VisMenu => menu(MenuKind::Visualizer),
+            Target::Previous if ctrl => Action::FirstTrack,
+            Target::Previous if shift => Action::SeekBy(-5),
             Target::Previous => Action::Previous,
+            Target::Play if ctrl => Action::OpenDialog(DialogKind::AddUrl),
+            Target::Play if shift => Action::OpenDialog(DialogKind::OpenFiles),
             Target::Play => Action::Play,
             Target::Pause => Action::Pause,
+            Target::Stop if ctrl => Action::ToggleStopAfterCurrent,
+            Target::Stop if shift => Action::StopWithFade,
             Target::Stop => Action::Stop,
+            Target::Next if ctrl => Action::LastTrack,
+            Target::Next if shift => Action::SeekBy(5),
             Target::Next => Action::Next,
+            Target::Open if ctrl => Action::OpenDialog(DialogKind::AddUrl),
+            Target::Open if shift => Action::OpenDialog(DialogKind::AddFolder),
             Target::Open => Action::OpenDialog(DialogKind::OpenFiles),
             Target::Shuffle => Action::ToggleShuffle,
             Target::Repeat => Action::ToggleRepeat,
@@ -671,16 +762,13 @@ impl App {
             Target::EqEnabled => Action::ToggleEq,
             Target::EqAuto => Action::ToggleEqAuto,
             Target::EqPresets => Action::OpenDialog(DialogKind::Presets),
-            Target::PlaylistButton(index) => match playlist_pane::buttons().into_iter().nth(index) {
-                Some((_, action)) => action,
-                None => return,
-            },
+            Target::PlaylistButton(index) => playlist_pane::buttons().into_iter().nth(index)?.1,
             Target::PlaylistRow(row) => {
                 if double {
                     Action::PlayIndex(row)
-                } else if modifiers.contains(KeyModifiers::SHIFT) {
+                } else if shift {
                     Action::SelectRangeTo(row)
-                } else if modifiers.contains(KeyModifiers::CONTROL) {
+                } else if ctrl {
                     Action::ToggleRow(row)
                 } else {
                     // Pressing a row that is part of a larger selection keeps the
@@ -690,13 +778,13 @@ impl App {
                     self.drag = Some(Drag::Rows { row, moved: false, collapse: many });
                     if many {
                         self.player.playlist.set_cursor(row);
-                        return;
+                        return None;
                     }
                     Action::SelectRow(row)
                 }
             }
         };
-        self.execute(action, now);
+        Some(action)
     }
 
     /// Applies a slider at the pointer position. Positions outside the slider clamp to its ends.
@@ -919,6 +1007,18 @@ impl App {
             Action::ToggleVisualizerPeaks => {
                 self.player.config.vis_peaks = !self.player.config.vis_peaks;
                 self.say(format!("Visualizer peaks: {}", on_off(self.player.config.vis_peaks)), now);
+            }
+            Action::SetVisMode(mode) => self.player.config.vis_mode = mode,
+            Action::SetVisStyle(style) => self.player.config.vis_style = style,
+            Action::SetScopeStyle(style) => self.player.config.scope_style = style,
+            Action::NextVisFalloff | Action::NextPeakFalloff => {
+                let config = &mut self.player.config;
+                if action == Action::NextVisFalloff {
+                    config.vis_falloff = next_speed(config.vis_falloff);
+                } else {
+                    config.peak_falloff = next_speed(config.peak_falloff);
+                }
+                self.analyzer.set_falloff(falloff(config.vis_falloff), falloff(config.peak_falloff));
             }
             Action::NextTheme => {
                 let name = theme::next_name(&self.player.config.theme);
@@ -1311,6 +1411,7 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> anyhow::Result<(
 mod tests {
     use super::*;
     use crate::audio::testutil::write_wav;
+    use crate::config::{ScopeStyle, VisStyle};
     use crate::core::EqSettings;
 
     const RATE: u32 = 8_000;
@@ -1436,7 +1537,7 @@ mod tests {
         }
     }
 
-    const ALL_DIALOGS: [DialogKind; 12] = [
+    const ALL_DIALOGS: [DialogKind; 14] = [
         DialogKind::OpenFiles,
         DialogKind::AddFiles,
         DialogKind::AddFolder,
@@ -1447,7 +1548,9 @@ mod tests {
         DialogKind::SavePlaylist,
         DialogKind::Presets,
         DialogKind::FileInfo,
-        DialogKind::PlaylistMenu,
+        DialogKind::Menu(MenuKind::Main),
+        DialogKind::Menu(MenuKind::Visualizer),
+        DialogKind::Menu(MenuKind::Playlist),
         DialogKind::Help,
     ];
 
@@ -1924,6 +2027,128 @@ mod tests {
         rig.screen(1, 1);
         assert_eq!(rig.app.player.state(), PlayState::Stopped);
         assert_eq!(rig.app.dialog(), None);
+    }
+
+    #[test]
+    fn menus_open_from_the_mouse_and_the_keys() {
+        let mut rig = rig(3);
+        rig.screen(80, 40);
+        let right = |rig: &mut Rig, x: u16, y: u16| {
+            rig.mouse(MouseEventKind::Down(MouseButton::Right), x, y, KeyModifiers::NONE);
+        };
+        let menu = |kind| Some(DialogKind::Menu(kind));
+
+        // The right button opens the menu of what is under the pointer, at the pointer.
+        let vis = rig.area(Target::Visualizer);
+        right(&mut rig, vis.x + 3, vis.y);
+        assert_eq!(rig.app.dialog(), menu(MenuKind::Visualizer));
+        rig.screen(80, 40);
+        let area = rig.area(Target::Dialog);
+        assert_eq!((area.x, area.y), (vis.x + 3, vis.y + 1));
+        // A press beside a menu puts it away and does nothing else.
+        rig.click(78, 38);
+        assert_eq!(rig.app.dialog(), None);
+        assert_eq!(rig.app.focus(), Pane::Main);
+
+        rig.screen(80, 40);
+        let row = rig.area(Target::PlaylistRow(1));
+        right(&mut rig, row.x + 4, row.y);
+        assert_eq!(rig.app.dialog(), menu(MenuKind::Playlist));
+        assert_eq!(rig.app.focus(), Pane::Playlist);
+        right(&mut rig, 0, 0);
+        assert_eq!(rig.app.dialog(), None, "the right button puts a menu away too");
+        right(&mut rig, 60, 1);
+        assert_eq!(rig.app.dialog(), menu(MenuKind::Main));
+
+        // Settings change in place; the other menus open from the main one.
+        rig.press(KeyCode::Char('s'));
+        assert!(rig.app.player.playlist.shuffle());
+        assert_eq!(rig.app.dialog(), menu(MenuKind::Main));
+        assert!(rig.text(80, 40).contains("■ s  Shuffle"));
+        rig.press(KeyCode::Char('v'));
+        assert_eq!(rig.app.dialog(), menu(MenuKind::Visualizer));
+        let defaults = Config::default();
+        for c in "obfak".chars() {
+            rig.press(KeyCode::Char(c));
+        }
+        let config = &rig.app.player.config;
+        assert_eq!((config.vis_mode, config.scope_style, config.vis_style), (VisMode::Scope, ScopeStyle::Solid, VisStyle::Fire));
+        assert_eq!(config.vis_falloff, next_speed(defaults.vis_falloff));
+        assert_eq!(config.peak_falloff, next_speed(defaults.peak_falloff));
+        assert_eq!(rig.app.dialog(), menu(MenuKind::Visualizer));
+        rig.press(KeyCode::Esc);
+
+        // The letters beside the display.
+        for (target, dialog) in [
+            (Target::MainMenu, DialogKind::Menu(MenuKind::Main)),
+            (Target::VisMenu, DialogKind::Menu(MenuKind::Visualizer)),
+            (Target::FileInfo, DialogKind::FileInfo),
+        ] {
+            rig.screen(80, 40);
+            rig.click_on(target);
+            assert_eq!(rig.app.dialog(), Some(dialog));
+            rig.press(KeyCode::Esc);
+        }
+
+        // The keys: the playlist has its own menu on the key that opens the main one.
+        rig.app.execute(Action::Focus(Pane::Main), rig.t);
+        rig.key(KeyCode::Char('f'), KeyModifiers::ALT);
+        assert_eq!(rig.app.dialog(), menu(MenuKind::Main));
+        rig.press(KeyCode::Esc);
+        rig.key(KeyCode::Char('k'), KeyModifiers::ALT);
+        assert_eq!(rig.app.dialog(), menu(MenuKind::Visualizer));
+        rig.press(KeyCode::Esc);
+        rig.press(KeyCode::Char('m'));
+        assert_eq!(rig.app.dialog(), menu(MenuKind::Main));
+        rig.press(KeyCode::Esc);
+        rig.app.execute(Action::Focus(Pane::Playlist), rig.t);
+        rig.press(KeyCode::F(9));
+        assert_eq!(rig.app.dialog(), menu(MenuKind::Playlist));
+    }
+
+    #[test]
+    fn shift_and_ctrl_give_the_transport_buttons_other_meanings() {
+        let mut rig = rig(3);
+        rig.screen(80, 40);
+        let click = |rig: &mut Rig, target: Target, modifiers: KeyModifiers| {
+            let area = rig.area(target);
+            rig.advance(Duration::from_secs(1));
+            rig.mouse(MouseEventKind::Down(MouseButton::Left), area.x, area.y, modifiers);
+            rig.mouse(MouseEventKind::Up(MouseButton::Left), area.x, area.y, modifiers);
+        };
+        click(&mut rig, Target::Next, KeyModifiers::CONTROL);
+        assert_eq!(rig.app.player.playlist.current(), Some(2), "the end of the list");
+        click(&mut rig, Target::Previous, KeyModifiers::CONTROL);
+        assert_eq!(rig.app.player.playlist.current(), Some(0), "the start of the list");
+        click(&mut rig, Target::Stop, KeyModifiers::CONTROL);
+        assert!(rig.app.player.playlist.stop_after_current());
+        click(&mut rig, Target::Stop, KeyModifiers::CONTROL);
+        assert!(!rig.app.player.playlist.stop_after_current());
+        for (target, modifiers, dialog) in [
+            (Target::Open, KeyModifiers::SHIFT, DialogKind::AddFolder),
+            (Target::Open, KeyModifiers::CONTROL, DialogKind::AddUrl),
+            (Target::Play, KeyModifiers::SHIFT, DialogKind::OpenFiles),
+            (Target::Play, KeyModifiers::CONTROL, DialogKind::AddUrl),
+        ] {
+            click(&mut rig, target, modifiers);
+            assert_eq!(rig.app.dialog(), Some(dialog));
+            rig.press(KeyCode::Esc);
+        }
+        assert_eq!(rig.app.player.state(), PlayState::Stopped);
+        // A used button shows it for a moment.
+        click(&mut rig, Target::Next, KeyModifiers::NONE);
+        let next = rig.area(Target::Next);
+        let face = |rig: &mut Rig| {
+            rig.screen(80, 40);
+            let mut buf = Buffer::empty(Rect::new(0, 0, 80, 40));
+            let full = buf.area;
+            rig.app.draw(&mut buf, full, rig.t);
+            buf[(next.x, next.y)].bg
+        };
+        let theme = theme::by_name("classic");
+        assert_eq!(face(&mut rig), theme.button_pressed);
+        rig.advance(PRESS_TIME);
+        assert_eq!(face(&mut rig), theme.button);
     }
 
     #[test]

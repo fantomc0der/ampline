@@ -3,7 +3,6 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
-use ratatui::widgets::{Block, Widget};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::ui::hit::{HitMap, Target};
@@ -49,24 +48,55 @@ pub(super) fn open(
     title: &str,
     hint: &str,
 ) -> Rect {
-    let area = size.place(screen);
-    widgets::fill(buf, area, theme.base());
-    hits.push(area, Target::Dialog);
-    if area.width < 3 || area.height < 3 {
-        return area;
-    }
-    let block = Block::bordered()
-        .title(format!(" {title} "))
-        .border_style(theme.border(true))
-        .title_style(theme.border(true))
-        .style(theme.base());
-    let mut inner = block.inner(area);
-    block.render(area, buf);
+    let mut inner = frame(buf, size.place(screen), theme, hits, title);
     if inner.height >= 4 {
         inner.height -= 1;
         text(buf, line(Rect { height: inner.height + 1, ..inner }, inner.height), hint, theme.dim());
     }
     inner
+}
+
+/// Clears a box and draws its title bar and border. Returns the area inside, or the
+/// whole box when it is too small for a border.
+fn frame(buf: &mut Buffer, area: Rect, theme: &Theme, hits: &mut HitMap, title: &str) -> Rect {
+    widgets::fill(buf, area, theme.base());
+    hits.push(area, Target::Dialog);
+    if area.width < 3 || area.height < 3 {
+        return area;
+    }
+    widgets::window(buf, area, &title.to_uppercase(), true, theme)
+}
+
+/// Clears and borders a box just large enough for content of this width and height,
+/// and returns the area for the content. The box opens under `anchor`, or over it when
+/// there is no room below, and is centered without one. It never leaves the screen.
+pub(super) fn popup(
+    buf: &mut Buffer,
+    screen: Rect,
+    theme: &Theme,
+    hits: &mut HitMap,
+    title: &str,
+    (width, height): (u16, u16),
+    anchor: Option<(u16, u16)>,
+) -> Rect {
+    let w = width.saturating_add(2).min(screen.width);
+    let h = height.saturating_add(2).min(screen.height);
+    let (x, y) = match anchor {
+        Some((ax, ay)) => {
+            let ay = ay.clamp(screen.y, screen.bottom() - 1);
+            let below = ay + 1;
+            let y = if below + h <= screen.bottom() {
+                below
+            } else if ay >= screen.y + h {
+                ay - h
+            } else {
+                screen.bottom() - h
+            };
+            (ax.clamp(screen.x, screen.right() - w), y)
+        }
+        None => (screen.x + (screen.width - w) / 2, screen.y + (screen.height - h) / 2),
+    };
+    frame(buf, Rect::new(x, y, w, h), theme, hits, title)
 }
 
 /// Row `n` of an area, or an empty rectangle when the area is not that tall.

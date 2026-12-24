@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use ampline::cli::{self, Parsed};
 use ampline::player::PlayState;
-use ampline::ui::action::DialogKind;
+use ampline::ui::action::{DialogKind, MenuKind};
 use ampline::ui::app::{self, App};
 use ampline::ui::layout::Pane;
 use ratatui::Terminal;
@@ -184,7 +184,7 @@ fn a_whole_session_from_the_command_line_to_quit() {
     s.open_and_close(KeyCode::Char('j'), none, DialogKind::JumpToFile);
     s.open_and_close(KeyCode::Char('j'), KeyModifiers::CONTROL, DialogKind::JumpToTime);
     s.open_and_close(KeyCode::F(10), none, DialogKind::FileInfo);
-    s.open_and_close(KeyCode::F(9), none, DialogKind::PlaylistMenu);
+    s.open_and_close(KeyCode::F(9), none, DialogKind::Menu(MenuKind::Main));
     s.open_and_close(KeyCode::F(1), none, DialogKind::Help);
     s.key(KeyCode::Tab, none);
     assert_eq!(s.app.focus(), Pane::Equalizer);

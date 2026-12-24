@@ -26,13 +26,18 @@ use ratatui::layout::Rect;
 use super::action::{Action, DialogKind, HelpRow};
 use super::hit::HitMap;
 use super::theme::Theme;
+use crate::config::Config;
 use crate::core::Preset;
 use crate::playlist::model::Playlist;
 
 /// Read-only application state a dialog may need.
 pub struct DialogContext<'a> {
     pub playlist: &'a Playlist,
+    /// The settings, which the menus show the state of.
+    pub config: &'a Config,
     pub user_presets: &'a [Preset],
+    /// The cell a menu opens at when the mouse asked for it, or `None` to center it.
+    pub anchor: Option<(u16, u16)>,
     /// Folder the file browser starts in.
     pub start_dir: &'a Path,
     /// Rows of the key reference.
@@ -91,7 +96,7 @@ impl Dialog {
             DialogKind::SavePlaylist => Box::new(save::SavePlaylist::new(ctx.start_dir)),
             DialogKind::Presets => Box::new(presets::Presets::new()),
             DialogKind::FileInfo => Box::new(info::FileInfo::new()),
-            DialogKind::PlaylistMenu => Box::new(menu::PlaylistMenu::new()),
+            DialogKind::Menu(kind) => Box::new(menu::Menu::new(kind, ctx)),
             DialogKind::Help => Box::new(help::Help::new()),
         };
         Dialog { kind, view }
@@ -156,6 +161,8 @@ mod testing {
 
     pub struct State {
         pub playlist: Playlist,
+        pub config: Config,
+        pub anchor: Option<(u16, u16)>,
         pub user_presets: Vec<Preset>,
         pub start_dir: std::path::PathBuf,
         pub help: Vec<HelpRow>,
@@ -167,6 +174,8 @@ mod testing {
         pub fn new(start_dir: &Path) -> State {
             State {
                 playlist: Playlist::with_seed(1),
+                config: Config::default(),
+                anchor: None,
                 user_presets: Vec::new(),
                 start_dir: start_dir.to_path_buf(),
                 help: Vec::new(),
@@ -186,6 +195,8 @@ mod testing {
         pub fn ctx(&self) -> DialogContext<'_> {
             DialogContext {
                 playlist: &self.playlist,
+                config: &self.config,
+                anchor: self.anchor,
                 user_presets: &self.user_presets,
                 start_dir: &self.start_dir,
                 help: &self.help,
@@ -236,10 +247,11 @@ mod testing {
 mod tests {
     use super::testing::*;
     use super::*;
+    use crate::ui::action::MenuKind;
     use crate::ui::hit::Target;
     use crate::ui::theme;
 
-    const KINDS: [DialogKind; 12] = [
+    const KINDS: [DialogKind; 14] = [
         DialogKind::OpenFiles,
         DialogKind::AddFiles,
         DialogKind::AddFolder,
@@ -250,7 +262,9 @@ mod tests {
         DialogKind::SavePlaylist,
         DialogKind::Presets,
         DialogKind::FileInfo,
-        DialogKind::PlaylistMenu,
+        DialogKind::Menu(MenuKind::Main),
+        DialogKind::Menu(MenuKind::Visualizer),
+        DialogKind::Menu(MenuKind::Playlist),
         DialogKind::Help,
     ];
 

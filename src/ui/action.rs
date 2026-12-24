@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use super::layout::Pane;
+use crate::config::{ScopeStyle, VisMode, VisStyle};
 use crate::core::{Location, Preset};
 use crate::playlist::model::SortKey;
 
@@ -29,10 +30,26 @@ pub enum DialogKind {
     Presets,
     /// Tags and technical facts of the playlist entry under the cursor.
     FileInfo,
-    /// The playlist commands (add, remove, select, sort, list) as a menu.
-    PlaylistMenu,
+    /// A pop-up menu.
+    Menu(MenuKind),
     /// The key reference.
     Help,
+}
+
+/// The pop-up menus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MenuKind {
+    /// Opening files, what is shown, the playback options and the other menus.
+    Main,
+    /// What the visualizer shows and how.
+    Visualizer,
+    /// Every playlist command: the five groups below under headings.
+    Playlist,
+    Add,
+    Remove,
+    Select,
+    Misc,
+    List,
 }
 
 /// One thing for the application to do.
@@ -80,6 +97,15 @@ pub enum Action {
     /// Cycle the visualizer: spectrum, oscilloscope, off.
     CycleVisualizer,
     ToggleVisualizerPeaks,
+    SetVisMode(VisMode),
+    /// How the spectrum analyzer is colored.
+    SetVisStyle(VisStyle),
+    /// How the oscilloscope trace is drawn.
+    SetScopeStyle(ScopeStyle),
+    /// Step to the next speed at which the analyzer bars fall, wrapping around.
+    NextVisFalloff,
+    /// The same for the peak markers.
+    NextPeakFalloff,
     NextTheme,
     OpenDialog(DialogKind),
     Quit,

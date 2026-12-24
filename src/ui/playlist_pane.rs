@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, Widget};
 
-use super::action::{Action, DialogKind};
+use super::action::{Action, DialogKind, MenuKind};
 use super::hit::{HitMap, Target};
 use super::layout::Pane;
 use super::theme::Theme;
@@ -78,7 +78,7 @@ pub fn buttons() -> Vec<(&'static str, Action)> {
         ("URL", DialogKind::AddUrl),
         ("Load", DialogKind::LoadPlaylist),
         ("Save", DialogKind::SavePlaylist),
-        ("Menu", DialogKind::PlaylistMenu),
+        ("Menu", DialogKind::Menu(MenuKind::Playlist)),
     ]
     .into_iter()
     .map(|(label, dialog)| (label, Action::OpenDialog(dialog)))

@@ -9,6 +9,7 @@
 //! | Ctrl+V | often taken as paste | Alt+V |
 //! | Ctrl+I | is Tab | * |
 //! | Ctrl+Shift+Delete | modifiers get lost | Ctrl+N, or the playlist menu |
+//! | Alt+F (main menu) | some terminals keep Alt for their own menus | F9, or M |
 //! | Ctrl+Shift+R | same as Ctrl+R | Alt+R |
 //! | Ctrl+Shift+1, 2, 3 | not reported | Alt+1, Alt+2, Alt+3 |
 //! | Tab (preamp down) | Tab changes panes | ~ |
@@ -21,7 +22,7 @@ use std::sync::OnceLock;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use super::action::{Action, DialogKind, HelpRow};
+use super::action::{Action, DialogKind, HelpRow, MenuKind};
 use super::layout::Pane;
 use crate::playlist::model::SortKey;
 
@@ -62,10 +63,9 @@ pub const UNBOUND_CLASSIC: &[(&str, &str)] = &[
     ("Alt+V (video)", "There is no video window; Alt+V stands in for Ctrl+V"),
     ("Alt+L (media library)", "There is no media library"),
     ("Alt+T (minibrowser)", "There is no minibrowser"),
-    ("Alt+F (main menu)", "There is no main menu; F1 lists every key"),
     ("Ctrl+H (recently played)", "There is no play history"),
     ("Ctrl+P (preferences)", "Settings live in the configuration file"),
-    ("Ctrl+K, Alt+K, Ctrl+Shift+K (visualization plugin)", "There are no plugins; F5 cycles the visualizer"),
+    ("Ctrl+K, Ctrl+Shift+K (visualization plugin)", "There are no plugins; Alt+K opens the visualizer options"),
     ("Ctrl+Alt+N (new instance)", "Start the program again in another terminal"),
     ("Ctrl+Alt+G (HTML playlist)", "HTML playlists are not generated"),
     ("Ctrl+Alt+keys and media keys (global hotkeys)", "A terminal only receives keys while it has focus"),
@@ -172,7 +172,8 @@ fn global(t: &mut Table) {
     bind(VIEW, &[key(F(7))], ToggleVisualizerPeaks, "Toggle visualizer peaks");
     bind(VIEW, &[alt('s'), key(F(6))], NextTheme, "Next theme");
     bind(VIEW, &[key(F(1)), ch('?')], OpenDialog(D::Help), "Key reference");
-    bind(PLAYLIST, &[key(F(9)), ch('m')], OpenDialog(D::PlaylistMenu), "Playlist menu");
+    bind(VIEW, &[alt('k')], OpenDialog(D::Menu(MenuKind::Visualizer)), "Visualizer options");
+    bind(VIEW, &[alt('f'), key(F(9)), ch('m')], OpenDialog(D::Menu(MenuKind::Main)), "Main menu");
     bind(VIEW, &[ctrl('q'), ctrl('c')], Quit, "Quit");
 }
 
@@ -252,6 +253,8 @@ fn playlist_pane(t: &mut Table) {
     bind(PLAYLIST, &[ch('q')], EnqueueSelected, "Queue or unqueue the selection (playlist)");
     bind(PLAYLIST, &[ch(' ')], ScrollToCurrent, "Scroll to the current track (playlist)");
     bind(FILES, &[ch('i')], OpenDialog(D::FileInfo), "File info (playlist)");
+    let menu = OpenDialog(D::Menu(MenuKind::Playlist));
+    bind(PLAYLIST, &[key(KeyCode::F(9)), ch('m')], menu, "Playlist menu (playlist)");
     keypad(t, Context::Playlist);
 }
 
@@ -469,8 +472,12 @@ mod tests {
             c(ALL, key(F(6)), NextTheme),
             c(ALL, key(F(1)), OpenDialog(D::Help)),
             c(ALL, ch('?'), OpenDialog(D::Help)),
-            c(ALL, key(F(9)), OpenDialog(D::PlaylistMenu)),
-            c(ALL, ch('m'), OpenDialog(D::PlaylistMenu)),
+            c(ALL, alt('k'), OpenDialog(D::Menu(MenuKind::Visualizer))),
+            c(ALL, alt('f'), OpenDialog(D::Menu(MenuKind::Main))),
+            c(NOT_LIST, key(F(9)), OpenDialog(D::Menu(MenuKind::Main))),
+            c(NOT_LIST, ch('m'), OpenDialog(D::Menu(MenuKind::Main))),
+            c(LIST, key(F(9)), OpenDialog(D::Menu(MenuKind::Playlist))),
+            c(LIST, ch('m'), OpenDialog(D::Menu(MenuKind::Playlist))),
             c(ALL, ctrl('q'), Quit),
             c(ALL, ctrl('c'), Quit),
             // Main pane
@@ -581,7 +588,9 @@ mod tests {
             (Context::Global, alt('v'), ToggleStopAfterCurrent),
             (Context::Playlist, ch('*'), InvertSelection),
             (Context::Playlist, ctrl('n'), ClearPlaylist),
-            (Context::Global, ch('m'), OpenDialog(D::PlaylistMenu)),
+            (Context::Playlist, ch('m'), OpenDialog(D::Menu(MenuKind::Playlist))),
+            (Context::Global, ch('m'), OpenDialog(D::Menu(MenuKind::Main))),
+            (Context::Global, key(F(9)), OpenDialog(D::Menu(MenuKind::Main))),
             (Context::Playlist, alt('r'), RandomizePlaylist),
             (Context::Playlist, alt('1'), Sort(SortKey::Title)),
             (Context::Playlist, alt('2'), Sort(SortKey::FileName)),
