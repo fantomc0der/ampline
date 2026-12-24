@@ -1,15 +1,16 @@
-//! The main pane: status, time, title, track facts, visualizer, seek bar, volume,
-//! balance, transport buttons and mode indicators. Also its one-line compact form.
+//! The main pane: a display with the status, the time and the visualizer under it; the
+//! title, track facts, volume and balance beside it; the seek bar; and the transport
+//! buttons with the shuffle and repeat buttons. Also its one-line compact form.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
-use ratatui::widgets::{Block, Widget};
 
 use super::hit::{HitMap, Target};
 use super::layout::Pane;
 use super::theme::Theme;
-use super::widgets::{self, SliderStyle};
+use super::widgets::{self, SliderStyle, SpectrumStyle};
+use crate::config::{ScopeStyle, VisStyle};
 use crate::vis::Bar;
 
 /// Playback state shown by the status symbol.
@@ -27,8 +28,9 @@ pub enum VisData<'a> {
     Spectrum {
         bars: &'a [Bar],
         peaks: bool,
+        style: VisStyle,
     },
-    Scope(&'a [f32]),
+    Scope(&'a [f32], ScopeStyle),
     #[default]
     Off,
 }
@@ -37,7 +39,8 @@ pub enum VisData<'a> {
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct MainView<'a> {
     pub status: Status,
-    /// Time as text made of digits, `:` and an optional leading `-`, for example `-1:05`.
+    /// Time as text made of digits, `:` and an optional leading `-`, for example
+    /// `-01:05`. A space stands for a digit that is not lit.
     pub time: &'a str,
     /// The title line: the track title, or a status message replacing it for a moment.
     pub title: &'a str,
@@ -47,7 +50,7 @@ pub struct MainView<'a> {
     pub khz: Option<u32>,
     pub channels: Option<u16>,
     pub vis: VisData<'a>,
-    /// Position within the track from 0 to 1, or `None` when the track cannot seek.
+    /// Position within the track from 0 to 1, or `None` when there is nothing to seek in.
     pub seek: Option<f32>,
     /// Volume from 0 to 1.
     pub volume: f32,
@@ -60,31 +63,53 @@ pub struct MainView<'a> {
     pub equalizer_shown: bool,
     pub playlist_shown: bool,
     pub focused: bool,
+    /// The button that was just used, drawn pressed.
+    pub pressed: Option<Target>,
 }
 
+/// Bars of the spectrum analyzer when the pane is wide enough for all of them.
+pub const SPECTRUM_BARS: usize = 19;
 /// Cells per spectrum bar, not counting the one-cell gap.
-pub const BAR_WIDTH: u16 = 2;
+pub const BAR_WIDTH: u16 = 1;
+/// Cells of the volume and balance thumbs.
+pub const THUMB: u16 = 2;
+/// Cells of the seek thumb.
+pub const SEEK_THUMB: u16 = 4;
 
-const LEFT_WIDTH: u16 = 24;
-const GAP: u16 = 2;
+/// Width of the display when the pane has room for every spectrum bar.
+const WELL_WIDE: u16 = SPECTRUM_BARS as u16 * 2 + 1;
+/// Width of the display in a narrow pane.
+const WELL_NARROW: u16 = 25;
+/// Narrowest pane interior that gets the wide display.
+const WIDE_FROM: u16 = 72;
+const TOGGLES_WIDTH: u16 = 11;
 
 /// Where each part of the main pane goes inside its border.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Geometry {
     pub inner: Rect,
-    pub status: Rect,
+    /// The column of letters that open the menu, the file info and the visualizer options.
+    pub clutter: Rect,
+    /// The display holding the status symbol, the time and the visualizer.
+    pub well: Rect,
     pub time: Rect,
-    pub volume: Rect,
-    pub balance: Rect,
+    pub vis: Rect,
+    /// The title display.
     pub title: Rect,
     pub info: Rect,
-    pub vis: Rect,
+    pub volume: Rect,
+    pub balance: Rect,
+    /// The equalizer and playlist buttons, when they fit beside the sliders.
+    pub toggles: Rect,
     pub seek: Rect,
     pub controls: Rect,
+    /// Cells per digit of the time.
+    pub digit_width: u16,
 }
 
 impl Geometry {
-    /// Computes the layout for a pane drawn in `area` (border included).
+    /// Computes the layout for a pane drawn in `area` (border included). A pane of nine
+    /// rows or more gets a visualizer two rows high.
     pub fn new(area: Rect) -> Geometry {
         let inner = Rect::new(
             area.x.saturating_add(1),
@@ -92,40 +117,55 @@ impl Geometry {
             area.width.saturating_sub(2),
             area.height.saturating_sub(2),
         );
-        let row = |n: u16, x: u16, w: u16| {
-            if n < inner.height && x < inner.width {
-                Rect::new(inner.x + x, inner.y + n, w.min(inner.width - x), 1)
+        let rect = |x: u16, y: u16, w: u16, h: u16| {
+            if y < inner.height && x < inner.width && w > 0 {
+                Rect::new(inner.x + x, inner.y + y, w.min(inner.width - x), h.min(inner.height - y))
             } else {
                 Rect::default()
             }
         };
-        let block = |n: u16, x: u16, w: u16, h: u16| {
-            let mut r = row(n, x, w);
-            if r.width > 0 {
-                r.height = h.min(inner.height - n);
-            }
-            r
-        };
-        let left = LEFT_WIDTH.min(inner.width);
-        let right_x = left + GAP;
-        let right_w = inner.width.saturating_sub(right_x);
+        let vis_rows = if inner.height >= 7 { 2 } else { 1 };
+        let well_rows = widgets::BIG_ROWS + vis_rows;
+        let clutter = if inner.width >= 30 { 2 } else { 0 };
+        let well_width = if inner.width >= WIDE_FROM { WELL_WIDE } else { WELL_NARROW.min(inner.width - clutter) };
+        let right_x = clutter + well_width + 1;
+        let right_width = inner.width.saturating_sub(right_x);
+        let (info_row, slider_row) = if vis_rows == 2 { (2, 4) } else { (1, 3) };
+
+        // The sliders share what the equalizer and playlist buttons leave.
+        let toggles = right_width >= 30;
+        let room = if toggles { right_width - TOGGLES_WIDTH - 1 } else { right_width };
+        let labels = if room >= 20 { 4 } else { 0 };
+        let cells = room.saturating_sub(2 * labels + 1);
+        let balance = if cells >= 10 { (cells * 3 / 8) | 1 } else { 0 };
+        let volume = if balance > 0 { cells - balance } else { room };
+        let volume_x = right_x + labels;
+        let balance_x = volume_x + volume + 1 + labels;
+
         Geometry {
             inner,
-            status: row(0, 0, 2),
-            time: block(0, 3, left.saturating_sub(3), widgets::BIG_ROWS),
-            volume: row(3, 4, 8),
-            balance: row(3, 17, 7),
-            title: row(0, right_x, right_w),
-            info: row(1, right_x, right_w),
-            vis: block(2, right_x, right_w, 2),
-            seek: row(4, 0, inner.width),
-            controls: row(5, 0, inner.width),
+            clutter: rect(0, 0, clutter.min(1), widgets::BIG_ROWS),
+            well: rect(clutter, 0, well_width, well_rows),
+            time: rect(clutter + 1, 0, well_width.saturating_sub(2), widgets::BIG_ROWS),
+            vis: rect(clutter + 1, widgets::BIG_ROWS, well_width.saturating_sub(2), vis_rows),
+            title: rect(right_x, 0, right_width, 1),
+            info: rect(right_x, info_row, right_width, 1),
+            volume: rect(volume_x, slider_row, volume, 1),
+            balance: if balance > 0 { rect(balance_x, slider_row, balance, 1) } else { Rect::default() },
+            toggles: if toggles {
+                rect(right_x + right_width - TOGGLES_WIDTH, slider_row, TOGGLES_WIDTH, 1)
+            } else {
+                Rect::default()
+            },
+            seek: rect(0, well_rows, inner.width, 1),
+            controls: rect(0, well_rows + 1, inner.width, 1),
+            digit_width: if well_width >= WELL_WIDE { 4 } else { 3 },
         }
     }
 
-    /// How many spectrum bars the visualizer area holds.
+    /// How many spectrum bars the visualizer area holds: all of them in a wide pane.
     pub fn spectrum_bars(&self) -> usize {
-        widgets::bar_count(self.vis.width, BAR_WIDTH)
+        widgets::bar_count(self.vis.width, BAR_WIDTH, 1).min(SPECTRUM_BARS)
     }
 
     /// How many oscilloscope points the visualizer area holds.
@@ -134,12 +174,24 @@ impl Geometry {
     }
 }
 
-fn slider_style(theme: &Theme) -> SliderStyle {
+/// A slider whose whole groove takes the color of its value.
+fn value_slider(theme: &Theme, value: f32) -> SliderStyle {
+    SliderStyle { groove: theme.on_well(theme.ramp(value)), glyph: "━", thumb: theme.on_well(theme.knob), thumb_cells: THUMB }
+}
+
+fn seek_slider(theme: &Theme, width: u16) -> SliderStyle {
+    // The seek bar is a line on the body, so it stays apart from the display above it.
     SliderStyle {
-        track: Style::new().fg(theme.track).bg(theme.bg),
-        fill: Style::new().fg(theme.fill).bg(theme.bg),
-        knob: Style::new().fg(theme.knob).bg(theme.bg),
+        groove: Style::new().fg(theme.border).bg(theme.bg),
+        glyph: "━",
+        thumb: Style::new().fg(theme.rail).bg(theme.bg),
+        thumb_cells: seek_thumb(width),
     }
+}
+
+/// Cells of the seek thumb in a seek bar of this width.
+pub fn seek_thumb(width: u16) -> u16 {
+    if width >= 24 { SEEK_THUMB } else { 2 }
 }
 
 fn status_symbol(status: Status) -> &'static str {
@@ -150,121 +202,188 @@ fn status_symbol(status: Status) -> &'static str {
     }
 }
 
+/// Draws the time right-aligned in `area` with the widest digits that fit.
+fn render_time(buf: &mut Buffer, area: Rect, time: &str, digit_width: u16, style: Style) {
+    let digit_width = (2..=digit_width).rev().find(|w| widgets::big_width(time, *w) <= area.width).unwrap_or(2);
+    let width = widgets::big_width(time, digit_width);
+    // Text too long for the display loses its left end, which is the minus sign.
+    let x = (area.right() as i32 - width as i32).max(area.x as i32 - width as i32);
+    if x >= area.x as i32 {
+        widgets::big_text(buf, area, x as u16, area.y, time, digit_width, style);
+    } else {
+        let cut: String = time.chars().skip_while(|c| *c == '-').collect();
+        let width = widgets::big_width(&cut, digit_width);
+        let x = area.right().saturating_sub(width).max(area.x);
+        widgets::big_text(buf, area, x, area.y, &cut, digit_width, style);
+    }
+}
+
 /// Draws the full main pane and records its mouse regions.
 pub fn render(buf: &mut Buffer, area: Rect, view: &MainView, theme: &Theme, hits: &mut HitMap) {
     let area = area.intersection(buf.area);
     if area.width < 2 || area.height < 2 {
         return;
     }
-    widgets::fill(buf, area, theme.base());
-    Block::bordered()
-        .title(" ampline ")
-        .border_style(theme.border(view.focused))
-        .title_style(theme.border(view.focused))
-        .style(theme.base())
-        .render(area, buf);
+    widgets::window(buf, area, "AMPLINE", view.focused, theme);
     hits.push(area, Target::Pane(Pane::Main));
+    hits.push(Rect { height: 1, ..area }, Target::TitleBar(Pane::Main));
+    if area.width >= 24 {
+        let mark = Rect::new(area.right() - 5, area.y, 3, 1);
+        widgets::put(buf, area, mark.x, mark.y, " ▴ ", theme.rails(view.focused));
+        hits.push(mark, Target::Shade);
+    }
 
     let g = Geometry::new(area);
     let inner = g.inner;
 
-    widgets::put(buf, inner, g.status.x, g.status.y, status_symbol(view.status), theme.accent());
-
-    // The time is right-aligned in its block so the digits do not jump when a minus sign appears.
-    let time_style = if view.status == Status::Stopped { theme.dim() } else { Style::new().fg(theme.digits).bg(theme.bg) };
-    let time_width = widgets::big_width(view.time);
-    let time_x = g.time.x + g.time.width.saturating_sub(time_width);
-    widgets::big_text(buf, g.time, time_x, g.time.y, view.time, time_style);
-    hits.push(g.time, Target::Time);
-
-    if g.volume.width > 0 {
-        widgets::put(buf, inner, inner.x, g.volume.y, "VOL", theme.dim());
-        widgets::hslider(buf, g.volume, view.volume, false, slider_style(theme));
-        hits.push(g.volume, Target::Volume);
+    for (row, (letter, target)) in [("O", Target::MainMenu), ("I", Target::FileInfo), ("V", Target::VisMenu)].into_iter().enumerate() {
+        let cell = Rect { y: g.clutter.y + row as u16, height: 1, ..g.clutter };
+        if g.clutter.width > 0 && cell.y < g.clutter.bottom() {
+            widgets::put(buf, inner, cell.x, cell.y, letter, theme.dim());
+            hits.push(cell, target);
+        }
     }
-    if g.balance.width > 0 {
-        widgets::put(buf, inner, inner.x + 13, g.balance.y, "BAL", theme.dim());
-        widgets::hslider(buf, g.balance, (view.balance + 1.0) / 2.0, true, slider_style(theme));
-        hits.push(g.balance, Target::Balance);
+
+    widgets::fill(buf, g.well, theme.on_well(theme.accent));
+    let lit = if view.status == Status::Stopped { theme.dim } else { theme.digits };
+    widgets::put(buf, g.well, g.well.x.saturating_add(1), g.well.y, status_symbol(view.status), theme.on_well(theme.accent));
+    render_time(buf, g.time, view.time, g.digit_width, theme.on_well(lit));
+    hits.push(Rect { height: g.time.height, ..g.well }, Target::Time);
+
+    if g.vis.width > 0 {
+        match view.vis {
+            VisData::Spectrum { bars, peaks, style } => {
+                let style = SpectrumStyle {
+                    bar_width: BAR_WIDTH,
+                    gap: 1,
+                    coloring: style,
+                    peaks: peaks.then_some(theme.vis_peak),
+                    bg: theme.well,
+                };
+                widgets::spectrum(buf, g.vis, bars, style, |h| theme.ramp(h));
+            }
+            VisData::Scope(samples, style) => widgets::scope(buf, g.vis, samples, style, theme.scope, theme.well),
+            VisData::Off => {}
+        }
+        hits.push(Rect { x: g.well.x, width: g.well.width, ..g.vis }, Target::Visualizer);
     }
 
     if g.title.width > 0 {
-        let title = widgets::marquee(view.title, g.title.width as usize, view.title_step);
-        widgets::put(buf, inner, g.title.x, g.title.y, &title, theme.accent().add_modifier(Modifier::BOLD));
+        widgets::fill(buf, g.title, theme.on_well(theme.accent));
+        let text = Rect { x: g.title.x + 1, width: g.title.width.saturating_sub(2), ..g.title };
+        let title = widgets::marquee(view.title, text.width as usize, view.title_step);
+        widgets::put(buf, text, text.x, text.y, &title, theme.on_well(theme.accent).add_modifier(Modifier::BOLD));
     }
     if g.info.width > 0 {
         render_info(buf, g.info, view, theme);
     }
-    if g.vis.width > 0 {
-        match view.vis {
-            VisData::Spectrum { bars, peaks } => {
-                let peak_color = peaks.then_some(theme.vis_peak);
-                widgets::spectrum(buf, g.vis, bars, BAR_WIDTH, peak_color, theme.bg, |h| theme.vis_color(h));
-            }
-            VisData::Scope(samples) => widgets::scope(buf, g.vis, samples, theme.vis[1], theme.bg),
-            VisData::Off => {}
-        }
-        hits.push(g.vis, Target::Visualizer);
-    }
+    render_sliders(buf, &g, view, theme, hits);
 
     if g.seek.width > 0 {
+        let style = seek_slider(theme, g.seek.width);
         match view.seek {
             Some(position) => {
-                widgets::hslider(buf, g.seek, position, false, slider_style(theme));
+                widgets::hslider(buf, g.seek, position, style);
                 hits.push(g.seek, Target::Seek);
             }
-            None => {
-                let line = "─".repeat(g.seek.width as usize);
-                widgets::put(buf, inner, g.seek.x, g.seek.y, &line, Style::new().fg(theme.track).bg(theme.bg));
-            }
+            None => widgets::groove(buf, g.seek, style),
         }
     }
     if g.controls.width > 0 {
-        render_controls(buf, g.controls, view, theme, hits);
+        render_controls(buf, g.controls, &g, view, theme, hits);
     }
 }
 
 fn render_info(buf: &mut Buffer, area: Rect, view: &MainView, theme: &Theme) {
-    let number = |value: Option<u32>| value.map_or_else(|| "---".to_string(), |v| format!("{v:>3}"));
+    let readout = |value: Option<u32>, width: usize| match value {
+        Some(v) => format!("{v:>width$} "),
+        None => " ".repeat(width + 1),
+    };
     let mut x = area.x;
-    for (value, unit) in [(number(view.kbps), " kbps  "), (number(view.khz.map(|k| k.min(999))), " kHz  ")] {
-        x += widgets::put(buf, area, x, area.y, &value, theme.base());
-        x += widgets::put(buf, area, x, area.y, unit, theme.dim());
+    for (value, unit) in [(readout(view.kbps, 4), " kbps "), (readout(view.khz.map(|k| k.min(999)), 3), " kHz")] {
+        x += widgets::put(buf, area, x, area.y, &value, theme.on_well(theme.accent));
+        x += widgets::put(buf, area, x, area.y, unit, theme.base());
     }
     let mono = view.channels == Some(1);
     let stereo = view.channels.is_some_and(|c| c >= 2);
+    // Right-aligned when there is room, as on the classic display; otherwise it follows on.
+    let words = "mono stereo".len() as u16;
+    if area.right().saturating_sub(words) > x {
+        x = area.right() - words;
+    } else {
+        x += 1;
+    }
     x += widgets::put(buf, area, x, area.y, "mono", theme.toggle(mono));
     x += widgets::put(buf, area, x, area.y, " ", theme.base());
     widgets::put(buf, area, x, area.y, "stereo", theme.toggle(stereo));
 }
 
-fn render_controls(buf: &mut Buffer, area: Rect, view: &MainView, theme: &Theme, hits: &mut HitMap) {
+fn render_sliders(buf: &mut Buffer, g: &Geometry, view: &MainView, theme: &Theme, hits: &mut HitMap) {
+    let inner = g.inner;
+    let balance = if view.balance.is_finite() { view.balance.clamp(-1.0, 1.0) } else { 0.0 };
+    let sliders = [
+        (g.volume, "VOL", view.volume, view.volume, Target::Volume),
+        (g.balance, "BAL", (balance + 1.0) / 2.0, balance.abs(), Target::Balance),
+    ];
+    for (area, label, value, color, target) in sliders {
+        if area.width == 0 {
+            continue;
+        }
+        if area.x >= inner.x + 4 && buf[(area.x - 1, area.y)].bg != theme.well {
+            widgets::put(buf, inner, area.x - 4, area.y, label, theme.dim());
+        }
+        widgets::hslider(buf, area, value, value_slider(theme, color));
+        hits.push(area, target);
+    }
+    if g.toggles.width > 0 {
+        let mut x = g.toggles.x;
+        for (label, on, target) in
+            [("EQ", view.equalizer_shown, Target::ToggleEqualizer), ("PL", view.playlist_shown, Target::TogglePlaylist)]
+        {
+            let used = widgets::led_tile(buf, inner, (x, g.toggles.y), label, on, false, theme);
+            hits.push(Rect::new(x, g.toggles.y, used, 1), target);
+            x += used + 1;
+        }
+    }
+}
+
+fn render_controls(buf: &mut Buffer, area: Rect, g: &Geometry, view: &MainView, theme: &Theme, hits: &mut HitMap) {
+    // The eject button stands a little apart from the transport.
     let buttons = [
-        ("[◀◀]", Target::Previous),
-        ("[▶]", Target::Play),
-        ("[▮▮]", Target::Pause),
-        ("[■]", Target::Stop),
-        ("[▶▶]", Target::Next),
-        ("[▲]", Target::Open),
+        ("◀◀", Target::Previous, 1),
+        ("▶", Target::Play, 1),
+        ("▮▮", Target::Pause, 1),
+        ("■", Target::Stop, 1),
+        ("▶▶", Target::Next, 2),
+        ("▲", Target::Open, 1),
     ];
-    let toggles = [
-        ("SHUF", view.shuffle, Target::Shuffle),
-        ("REP", view.repeat, Target::Repeat),
-        ("EQ", view.equalizer_shown, Target::ToggleEqualizer),
-        ("PL", view.playlist_shown, Target::TogglePlaylist),
-    ];
-    let toggles_width: u16 = toggles.iter().map(|(label, ..)| label.len() as u16 + 1).sum::<u16>() - 1;
+    let buttons_width: u16 = buttons.iter().map(|(label, _, gap)| widgets::tile_width(label) + gap).sum::<u16>() - 1;
+    let long = [("SHUFFLE", view.shuffle, Target::Shuffle), ("REPEAT", view.repeat, Target::Repeat)];
+    let short = [("SHUF", view.shuffle, Target::Shuffle), ("REP", view.repeat, Target::Repeat)];
+    let toggles_width = |set: &[(&str, bool, Target); 2]| -> u16 {
+        set.iter().map(|(label, ..)| widgets::led_tile_width(label) + 1).sum::<u16>() - 1
+    };
+    let mut toggles: Vec<(&str, bool, Target)> =
+        if area.width >= buttons_width + 2 + toggles_width(&long) { long.to_vec() } else { short.to_vec() };
+    // The equalizer and playlist buttons come down here when there was no room above.
+    let extra = [("EQ", view.equalizer_shown, Target::ToggleEqualizer), ("PL", view.playlist_shown, Target::TogglePlaylist)];
+    if g.toggles.width == 0 && area.width >= buttons_width + 2 + toggles_width(&short) + 1 + toggles_width(&extra) {
+        toggles.extend(extra);
+    }
+    let width: u16 = toggles.iter().map(|(label, ..)| widgets::led_tile_width(label) + 1).sum::<u16>() - 1;
+    let toggles_fit = area.width >= width;
+    let toggles_x = area.right().saturating_sub(width).max(area.x);
 
     let mut x = area.x;
-    let buttons_end = area.right().saturating_sub(toggles_width + 1);
-    for (label, target) in buttons {
-        let w = widgets::width(label) as u16;
-        if x + w > buttons_end.max(area.x) && area.width > toggles_width {
+    let buttons_end = if toggles_fit { toggles_x.saturating_sub(1) } else { area.right() };
+    for (label, target, gap) in buttons {
+        let w = widgets::tile_width(label);
+        if x + w > buttons_end {
             break;
         }
-        let used = widgets::put(buf, area, x, area.y, label, theme.base());
+        let used = widgets::tile(buf, area, x, area.y, label, theme.tile(view.pressed == Some(target)));
         hits.push(Rect::new(x, area.y, used, 1), target);
-        x += used + 1;
+        x += used + gap;
     }
 
     // Armed one-shot modes are spelled out between the buttons and the toggles.
@@ -273,22 +392,22 @@ fn render_controls(buf: &mut Buffer, area: Rect, view: &MainView, theme: &Theme,
         (false, true) => "manual advance",
         (false, false) => "",
     };
-    let toggles_x = area.right().saturating_sub(toggles_width).max(area.x);
     if !note.is_empty() && x + note.len() as u16 + 1 < toggles_x {
         widgets::put(buf, area, x + 1, area.y, note, Style::new().fg(theme.warn).bg(theme.bg));
     }
 
-    if area.width >= toggles_width {
+    if toggles_fit {
         let mut tx = toggles_x;
         for (label, on, target) in toggles {
-            let used = widgets::put(buf, area, tx, area.y, label, theme.toggle(on));
+            let used = widgets::led_tile(buf, area, (tx, area.y), label, on, view.pressed == Some(target), theme);
             hits.push(Rect::new(tx, area.y, used, 1), target);
             tx += used + 1;
         }
     }
 }
 
-/// Draws the one-line compact bar: status, time, title and a small seek bar.
+/// Draws the one-line compact bar: status, time and title in a display, then small
+/// transport buttons, a seek bar and the mark that brings the full pane back.
 pub fn render_compact(buf: &mut Buffer, area: Rect, view: &MainView, theme: &Theme, hits: &mut HitMap) {
     let area = Rect { height: area.height.min(1), ..area }.intersection(buf.area);
     if area.width == 0 || area.height == 0 {
@@ -296,25 +415,55 @@ pub fn render_compact(buf: &mut Buffer, area: Rect, view: &MainView, theme: &The
     }
     widgets::fill(buf, area, theme.base());
     hits.push(area, Target::Pane(Pane::Main));
+    hits.push(area, Target::TitleBar(Pane::Main));
 
-    let mut x = area.x;
-    x += widgets::put(buf, area, x, area.y, status_symbol(view.status), theme.accent());
+    let buttons = [
+        ("◀◀", Target::Previous),
+        ("▶", Target::Play),
+        ("▮▮", Target::Pause),
+        ("■", Target::Stop),
+        ("▶▶", Target::Next),
+    ];
+    let buttons_width: u16 = buttons.iter().map(|(label, _)| widgets::width(label) as u16 + 1).sum();
+    let seek_width = if area.width >= 50 && view.seek.is_some() { 12 } else { 0 };
+    let mark_width = if area.width >= 30 { 2 } else { 0 };
+    let buttons_width = if area.width >= 70 { buttons_width } else { 0 };
+    let tail = buttons_width + seek_width + mark_width + u16::from(seek_width > 0) + u16::from(buttons_width > 0);
+    let display = Rect { width: area.width.saturating_sub(tail), ..area };
+
+    widgets::fill(buf, display, theme.on_well(theme.accent));
+    let mut x = display.x;
+    x += widgets::put(buf, display, x, area.y, status_symbol(view.status), theme.on_well(theme.accent));
     x += 1;
-    if x < area.right() {
-        let used = widgets::put(buf, area, x, area.y, view.time, Style::new().fg(theme.digits).bg(theme.bg));
+    if x < display.right() {
+        let used = widgets::put(buf, display, x, area.y, view.time, theme.on_well(theme.digits));
         hits.push(Rect::new(x, area.y, used, 1), Target::Time);
         x += used + 1;
     }
-    let seek_width = if area.width >= 50 && view.seek.is_some() { 12 } else { 0 };
-    let title_width = area.right().saturating_sub(x).saturating_sub(if seek_width > 0 { seek_width + 1 } else { 0 });
-    if title_width > 0 && x < area.right() {
+    let title_width = display.right().saturating_sub(x).saturating_sub(1);
+    if title_width > 0 {
         let title = widgets::marquee(view.title, title_width as usize, view.title_step);
-        widgets::put(buf, area, x, area.y, &title, theme.accent());
+        widgets::put(buf, display, x, area.y, &title, theme.on_well(theme.accent));
+    }
+
+    let mut x = display.right() + 1;
+    if buttons_width > 0 {
+        for (label, target) in buttons {
+            let style = if view.pressed == Some(target) { theme.accent() } else { theme.base() };
+            let used = widgets::put(buf, area, x, area.y, label, style);
+            hits.push(Rect::new(x, area.y, used, 1), target);
+            x += used + 1;
+        }
     }
     if let (true, Some(position)) = (seek_width > 0, view.seek) {
-        let seek = Rect::new(area.right() - seek_width, area.y, seek_width, 1);
-        widgets::hslider(buf, seek, position, false, slider_style(theme));
+        let seek = Rect::new(area.right() - seek_width - mark_width, area.y, seek_width, 1);
+        widgets::hslider(buf, seek, position, seek_slider(theme, seek.width));
         hits.push(seek, Target::Seek);
+    }
+    if mark_width > 0 {
+        let mark = Rect::new(area.right() - 1, area.y, 1, 1);
+        widgets::put(buf, area, mark.x, mark.y, "▾", theme.rails(view.focused));
+        hits.push(Rect::new(mark.x - 1, area.y, 2, 1), Target::Shade);
     }
 }
 
@@ -332,13 +481,13 @@ mod tests {
     fn sample_view<'a>(bars: &'a [Bar]) -> MainView<'a> {
         MainView {
             status: Status::Playing,
-            time: "1:07",
+            time: "01:07",
             title: "3. Example Artist - Example Song (4:05)",
             title_step: 0,
             kbps: Some(192),
             khz: Some(44),
             channels: Some(2),
-            vis: VisData::Spectrum { bars, peaks: true },
+            vis: VisData::Spectrum { bars, peaks: true, style: VisStyle::Normal },
             seek: Some(0.5),
             volume: 1.0,
             balance: 0.0,
@@ -349,6 +498,7 @@ mod tests {
             equalizer_shown: true,
             playlist_shown: false,
             focused: true,
+            pressed: None,
         }
     }
 
@@ -360,90 +510,199 @@ mod tests {
         (buf, hits)
     }
 
+    /// The column where `needle` starts in a row of the screen.
+    fn find(row: &str, needle: &str) -> u16 {
+        let at = row.find(needle).unwrap_or_else(|| panic!("{needle:?} is not in {row:?}"));
+        row[..at].chars().count() as u16
+    }
+
     #[test]
     fn full_pane_shows_every_element() {
         let bars = [Bar { level: 1.0, peak: 1.0 }, Bar { level: 0.5, peak: 0.5 }, Bar { level: 0.0, peak: 0.0 }];
         let view = sample_view(&bars);
-        let (buf, _) = draw(80, 8, &view);
-        let text = lines(&buf);
+        let (buf, _) = draw(80, 9, &view);
         assert_eq!(
-            text,
+            lines(&buf),
             vec![
-                "┌ ampline ─────────────────────────────────────────────────────────────────────┐",
-                "│▶          ▄█  ▄ █▀█ ▀▀█  3. Example Artist - Example Song (4:05)             │",
-                "│            █  ▄ █ █   █  192 kbps   44 kHz  mono stereo                      │",
-                "│           ▀▀▀   ▀▀▀   ▀  ██                                                  │",
-                "│VOL ━━━━━━━● BAL ───●───  ██ ██                                               │",
-                "│━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━●──────────────────────────────────────│",
-                "│[◀◀] [▶] [▮▮] [■] [▶▶] [▲]                                      SHUF REP EQ PL│",
+                "╒══════════════════════════════════ AMPLINE ═══════════════════════════════ ▴ ═╕",
+                "│O  ▶               ┏━━┓    ┃ ▪ ┏━━┓ ━━━┓   3. Example Artist - Example Song ( │",
+                "│I                  ┃  ┃    ┃   ┃  ┃    ┃                                      │",
+                "│V                  ┗━━┛    ┃ ▪ ┗━━┛    ┃   192  kbps  44  kHz      mono stereo│",
+                "│   ▄                                                                          │",
+                "│   ▄ ▄                                    VOL ━━━━━━━━██ BAL ━▐█▌━ ■ EQ  □ PL │",
+                "│━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━████━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━│",
+                "│ ◀◀   ▶   ▮▮   ■   ▶▶    ▲                                ■ SHUFFLE  □ REPEAT │",
                 "└──────────────────────────────────────────────────────────────────────────────┘",
             ]
         );
     }
 
     #[test]
-    fn lit_indicators_use_the_accent_color_and_unlit_ones_are_dim() {
-        let view = sample_view(&[]);
+    fn a_short_pane_keeps_everything_with_a_one_row_visualizer() {
+        let bars = [Bar { level: 1.0, peak: 1.0 }, Bar { level: 0.5, peak: 0.5 }];
+        let view = sample_view(&bars);
         let (buf, _) = draw(80, 8, &view);
+        assert_eq!(
+            lines(&buf),
+            vec![
+                "╒══════════════════════════════════ AMPLINE ═══════════════════════════════ ▴ ═╕",
+                "│O  ▶               ┏━━┓    ┃ ▪ ┏━━┓ ━━━┓   3. Example Artist - Example Song ( │",
+                "│I                  ┃  ┃    ┃   ┃  ┃    ┃   192  kbps  44  kHz      mono stereo│",
+                "│V                  ┗━━┛    ┃ ▪ ┗━━┛    ┃                                      │",
+                "│   ▄ ▄                                    VOL ━━━━━━━━██ BAL ━▐█▌━ ■ EQ  □ PL │",
+                "│━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━████━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━│",
+                "│ ◀◀   ▶   ▮▮   ■   ▶▶    ▲                                ■ SHUFFLE  □ REPEAT │",
+                "└──────────────────────────────────────────────────────────────────────────────┘",
+            ]
+        );
+    }
+
+    #[test]
+    fn displays_are_set_into_the_body() {
+        let view = sample_view(&[]);
+        let (buf, _) = draw(80, 9, &view);
         let theme = theme::by_name("classic");
-        let row = &lines(&buf)[6];
-        let col = |label: &str| row.chars().take(row.chars().position(|c| c == label.chars().next().unwrap()).unwrap()).count() as u16;
-        let shuf = col("S");
-        assert_eq!(buf[(shuf, 6)].fg, theme.accent);
-        assert_eq!(buf[(shuf + 5, 6)].fg, theme.dim, "REP is off");
-        assert_eq!(buf[(shuf + 9, 6)].fg, theme.accent, "EQ is shown");
-        assert_eq!(buf[(shuf + 12, 6)].fg, theme.dim, "PL is hidden");
+        let g = Geometry::new(buf.area);
+        assert_eq!(buf[(g.well.x, g.well.y)].bg, theme.well);
+        assert_eq!(buf[(g.well.right() - 1, g.well.bottom() - 1)].bg, theme.well);
+        assert_eq!(buf[(g.well.right(), g.well.y)].bg, theme.bg, "the gap beside the display");
+        assert_eq!(buf[(g.title.x, g.title.y)].bg, theme.well);
+        assert_eq!(buf[(g.title.x, g.title.y + 1)].bg, theme.bg);
+        assert_eq!(buf[(g.seek.x, g.seek.y)].bg, theme.bg);
+        assert_eq!(buf[(g.time.right() - 1, g.time.y)].fg, theme.digits);
+    }
+
+    #[test]
+    fn lamps_show_what_is_on_and_words_light_up() {
+        let view = sample_view(&[]);
+        let (buf, _) = draw(80, 9, &view);
+        let theme = theme::by_name("classic");
+        let rows = lines(&buf);
+        let lamp = |y: usize, label: &str| {
+            let cell = &buf[(find(&rows[y], label) - 2, y as u16)];
+            (cell.symbol().to_string(), cell.fg)
+        };
+        assert_eq!(lamp(7, "SHUFFLE"), ("■".to_string(), theme.led_on));
+        assert_eq!(lamp(7, "REPEAT"), ("□".to_string(), theme.led_off));
+        assert_eq!(lamp(5, "EQ"), ("■".to_string(), theme.led_on), "the equalizer is shown");
+        assert_eq!(lamp(5, "PL"), ("□".to_string(), theme.led_off), "the playlist is hidden");
         // "stereo" lit, "mono" dim.
-        let info = &lines(&buf)[2];
-        let mono = info.chars().take_while(|c| *c != 'm').count() as u16;
-        assert_eq!(buf[(mono, 2)].fg, theme.dim);
-        assert_eq!(buf[(mono + 5, 2)].fg, theme.accent);
+        assert_eq!(buf[(find(&rows[3], "mono"), 3)].fg, theme.dim);
+        assert_eq!(buf[(find(&rows[3], "stereo"), 3)].fg, theme.accent);
+    }
+
+    #[test]
+    fn slider_grooves_take_the_color_of_their_value() {
+        let theme = theme::by_name("classic");
+        let groove = |volume: f32, balance: f32| {
+            let mut view = sample_view(&[]);
+            view.volume = volume;
+            view.balance = balance;
+            let (buf, _) = draw(80, 9, &view);
+            let g = Geometry::new(buf.area);
+            // The far end from the thumb is always groove.
+            let volume_x = if volume > 0.5 { g.volume.x } else { g.volume.right() - 1 };
+            let balance_x = if balance > 0.0 { g.balance.x } else { g.balance.right() - 1 };
+            (buf[(volume_x, g.volume.y)].fg, buf[(balance_x, g.balance.y)].fg)
+        };
+        assert_eq!(groove(0.0, 0.0), (theme.ramp(0.0), theme.ramp(0.0)));
+        assert_eq!(groove(1.0, 1.0), (theme.ramp(1.0), theme.ramp(1.0)));
+        assert_eq!(groove(0.5, -1.0), (theme.ramp(0.5), theme.ramp(1.0)), "the balance is red at both ends");
+    }
+
+    #[test]
+    fn a_used_button_is_drawn_pressed() {
+        let theme = theme::by_name("classic");
+        let mut view = sample_view(&[]);
+        let (buf, hits) = draw(80, 9, &view);
+        let stop = hits.area_of(Target::Stop).unwrap();
+        assert_eq!(buf[(stop.x, stop.y)].bg, theme.button);
+        view.pressed = Some(Target::Stop);
+        let (buf, _) = draw(80, 9, &view);
+        assert_eq!(buf[(stop.x, stop.y)].bg, theme.button_pressed);
+        let play = hits.area_of(Target::Play).unwrap();
+        assert_eq!(buf[(play.x, play.y)].bg, theme.button);
     }
 
     #[test]
     fn hit_regions_cover_every_control() {
         let view = sample_view(&[]);
-        let (buf, hits) = draw(80, 8, &view);
-        let row = &lines(&buf)[6];
-        let find = |needle: &str| row.char_indices().position(|(i, _)| row[i..].starts_with(needle)).unwrap() as u16;
-        assert_eq!(hits.at(find("[◀◀]") + 1, 6).map(|h| h.0), Some(Target::Previous));
-        assert_eq!(hits.at(find("[▶]") + 1, 6).map(|h| h.0), Some(Target::Play));
-        assert_eq!(hits.at(find("[▮▮]") + 1, 6).map(|h| h.0), Some(Target::Pause));
-        assert_eq!(hits.at(find("[■]") + 1, 6).map(|h| h.0), Some(Target::Stop));
-        assert_eq!(hits.at(find("[▶▶]") + 1, 6).map(|h| h.0), Some(Target::Next));
-        assert_eq!(hits.at(find("[▲]") + 1, 6).map(|h| h.0), Some(Target::Open));
-        assert_eq!(hits.at(find("SHUF"), 6).map(|h| h.0), Some(Target::Shuffle));
-        assert_eq!(hits.at(find("REP"), 6).map(|h| h.0), Some(Target::Repeat));
-        assert_eq!(hits.at(find("EQ"), 6).map(|h| h.0), Some(Target::ToggleEqualizer));
-        assert_eq!(hits.at(find("PL"), 6).map(|h| h.0), Some(Target::TogglePlaylist));
-        assert_eq!(hits.at(40, 5).map(|h| h.0), Some(Target::Seek));
-        assert_eq!(hits.at(6, 4).map(|h| h.0), Some(Target::Volume));
-        assert_eq!(hits.at(20, 4).map(|h| h.0), Some(Target::Balance));
-        assert_eq!(hits.at(10, 2).map(|h| h.0), Some(Target::Time));
-        assert_eq!(hits.at(40, 3).map(|h| h.0), Some(Target::Visualizer));
-        assert_eq!(hits.at(40, 1).map(|h| h.0), Some(Target::Pane(Pane::Main)));
-        assert_eq!(hits.at(0, 0).map(|h| h.0), Some(Target::Pane(Pane::Main)));
+        let (buf, hits) = draw(80, 9, &view);
+        let rows = lines(&buf);
+        let at = |x: u16, y: u16| hits.at(x, y).map(|h| h.0);
+        let on = |y: usize, needle: &str| at(find(&rows[y], needle), y as u16);
+        assert_eq!(on(7, "◀◀"), Some(Target::Previous));
+        assert_eq!(on(7, " ▶ "), Some(Target::Play));
+        assert_eq!(on(7, "▮▮"), Some(Target::Pause));
+        assert_eq!(on(7, " ■ "), Some(Target::Stop));
+        assert_eq!(on(7, "▶▶"), Some(Target::Next));
+        assert_eq!(on(7, "▲"), Some(Target::Open));
+        assert_eq!(on(7, "SHUFFLE"), Some(Target::Shuffle));
+        assert_eq!(on(7, "REPEAT"), Some(Target::Repeat));
+        assert_eq!(on(5, "EQ"), Some(Target::ToggleEqualizer));
+        assert_eq!(on(5, "PL"), Some(Target::TogglePlaylist));
+        assert_eq!(on(1, "O"), Some(Target::MainMenu));
+        assert_eq!(on(2, "I"), Some(Target::FileInfo));
+        assert_eq!(on(3, "V"), Some(Target::VisMenu));
+        assert_eq!(on(0, "▴"), Some(Target::Shade));
+        assert_eq!(at(10, 0), Some(Target::TitleBar(Pane::Main)));
+        let g = Geometry::new(buf.area);
+        assert_eq!(at(40, g.seek.y), Some(Target::Seek));
+        assert_eq!(at(g.volume.x + 1, g.volume.y), Some(Target::Volume));
+        assert_eq!(at(g.balance.x + 1, g.balance.y), Some(Target::Balance));
+        assert_eq!(at(g.time.x + 5, 2), Some(Target::Time));
+        assert_eq!(at(g.vis.x + 5, g.vis.y), Some(Target::Visualizer));
+        assert_eq!(at(g.title.x + 5, g.title.y), Some(Target::Pane(Pane::Main)));
+        assert_eq!(at(0, 4), Some(Target::Pane(Pane::Main)));
     }
 
     #[test]
-    fn unseekable_track_has_no_seek_knob_or_region() {
+    fn nothing_to_seek_in_leaves_an_empty_groove() {
         let mut view = sample_view(&[]);
         view.seek = None;
-        let (buf, hits) = draw(80, 8, &view);
-        assert!(!lines(&buf)[5].contains('●'));
-        assert_eq!(hits.at(40, 5).map(|h| h.0), Some(Target::Pane(Pane::Main)));
+        let (buf, hits) = draw(80, 9, &view);
+        let g = Geometry::new(buf.area);
+        assert_eq!(lines(&buf)[g.seek.y as usize], format!("│{}│", "━".repeat(78)));
+        assert_eq!(hits.at(40, g.seek.y).map(|h| h.0), Some(Target::Pane(Pane::Main)));
     }
 
     #[test]
     fn armed_modes_are_spelled_out() {
         let mut view = sample_view(&[]);
         view.stop_after_current = true;
-        let (buf, _) = draw(80, 8, &view);
-        assert!(lines(&buf)[6].contains("stop after track"));
+        let (buf, _) = draw(80, 9, &view);
+        assert!(lines(&buf)[7].contains("stop after track"));
         view.stop_after_current = false;
         view.manual_advance = true;
-        let (buf, _) = draw(80, 8, &view);
-        assert!(lines(&buf)[6].contains("manual advance"));
+        let (buf, _) = draw(80, 9, &view);
+        assert!(lines(&buf)[7].contains("manual advance"));
+    }
+
+    #[test]
+    fn the_time_keeps_its_place_and_long_times_stay_in_the_display() {
+        let colon = |time: &str| {
+            let mut view = sample_view(&[]);
+            view.time = time;
+            let (buf, _) = draw(80, 9, &view);
+            find(&lines(&buf)[1], "▪")
+        };
+        assert_eq!(colon("01:07"), colon("-01:07"));
+        assert_eq!(colon("01:07"), colon("  :  "));
+        assert_eq!(colon("01:07"), colon("123:45"));
+        for time in ["-123:45", "-99999:59", "999999999:00", "", "-", ":"] {
+            let mut view = sample_view(&[]);
+            view.time = time;
+            for width in [80, 60, 44] {
+                let (buf, _) = draw(width, 9, &view);
+                let g = Geometry::new(buf.area);
+                let rows = lines(&buf);
+                for row in &rows[1..4] {
+                    let outside: String = row.chars().skip(g.well.right() as usize).take(1).collect();
+                    assert_eq!(outside, " ", "{time:?} at {width}: {row}");
+                    assert!(row.starts_with('│') && row.ends_with('│'));
+                }
+            }
+        }
     }
 
     #[test]
@@ -459,14 +718,14 @@ mod tests {
                 let mut view = sample_view(&[]);
                 view.title = title;
                 view.title_step = step;
-                let (buf, _) = draw(80, 8, &view);
+                let (buf, _) = draw(80, 9, &view);
                 let text = lines(&buf);
                 for (y, line) in text.iter().enumerate() {
                     assert!(!line.chars().any(char::is_control), "control character on row {y}");
                 }
                 assert_eq!(buf[(79, 1)].symbol(), "│", "border overwritten by {title:?} at step {step}");
                 assert_eq!(buf[(0, 1)].symbol(), "│");
-                assert_eq!(buf[(27, 2)].symbol(), "1", "info row disturbed");
+                assert!(text[3].contains("192  kbps"), "info row disturbed: {}", text[3]);
             }
         }
     }
@@ -476,16 +735,25 @@ mod tests {
         let bars = vec![Bar { level: 0.7, peak: 0.9 }; 64];
         let scope = vec![0.3f32; 400];
         for (w, h) in [(80, 24), (120, 40), (40, 10), (10, 3), (1, 1), (0, 0), (2, 2), (3, 8), (26, 8), (27, 8), (44, 8), (300, 100)] {
-            for vis in [VisData::Spectrum { bars: &bars, peaks: true }, VisData::Scope(&scope), VisData::Off] {
+            for vis in [
+                VisData::Spectrum { bars: &bars, peaks: true, style: VisStyle::Fire },
+                VisData::Scope(&scope, ScopeStyle::Solid),
+                VisData::Off,
+            ] {
                 let mut view = sample_view(&bars);
                 view.vis = vis;
                 view.time = "-123:45";
                 view.balance = f32::NAN;
                 view.volume = f32::INFINITY;
                 view.seek = Some(f32::NAN);
+                view.pressed = Some(Target::Play);
                 let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
                 let full = buf.area;
                 let mut hits = HitMap::default();
+                for width in 0..=w.min(90) {
+                    render(&mut buf, Rect::new(0, 0, width, h), &view, &theme::by_name("mono"), &mut hits);
+                    render_compact(&mut buf, Rect::new(0, 0, width, h), &view, &theme::by_name("mono"), &mut hits);
+                }
                 render(&mut buf, full, &view, &theme::by_name("mono"), &mut hits);
                 render_compact(&mut buf, full, &view, &theme::by_name("mono"), &mut hits);
                 // An area larger than the buffer must be clipped, not trusted.
@@ -500,34 +768,50 @@ mod tests {
         let view = sample_view(&[]);
         let (buf, hits) = draw(44, 8, &view);
         let row = &lines(&buf)[6];
-        assert!(row.contains("[▲]"), "{row}");
-        assert!(row.ends_with("SHUF REP EQ PL│"), "{row}");
-        assert_eq!(hits.at(42, 6).map(|h| h.0), Some(Target::TogglePlaylist));
+        assert!(row.contains(" ▲ "), "{row}");
+        assert!(row.ends_with("■ SHUF  □ REP │"), "{row}");
+        assert_eq!(hits.at(41, 6).map(|h| h.0), Some(Target::Repeat));
+        let g = Geometry::new(buf.area);
+        assert_eq!(g.digit_width, 3);
+        assert_eq!(g.spectrum_bars(), 12);
+        assert!(g.volume.width > 0 && g.toggles.width == 0, "{g:?}");
     }
 
     #[test]
-    fn compact_bar_shows_status_time_title_and_seek() {
+    fn compact_bar_shows_status_time_title_buttons_and_seek() {
         let mut view = sample_view(&[]);
         view.status = Status::Paused;
-        let mut buf = Buffer::empty(Rect::new(0, 0, 60, 2));
+        let mut buf = Buffer::empty(Rect::new(0, 0, 80, 2));
         let full = buf.area;
         let mut hits = HitMap::default();
         render_compact(&mut buf, full, &view, &theme::by_name("classic"), &mut hits);
         let text = lines(&buf);
-        assert_eq!(text[0], "▮▮ 1:07 3. Example Artist - Example Song (4:05) ━━━━━━●─────");
+        assert_eq!(text[0], "▮▮ 01:07 3. Example Artist - Example Song (4:05)    ◀◀ ▶ ▮▮ ■ ▶▶  ━━━━━██━━━━━ ▾");
         assert_eq!(text[1].trim(), "", "compact mode uses one row only");
-        assert_eq!(hits.at(4, 0).map(|h| h.0), Some(Target::Time));
-        assert_eq!(hits.at(55, 0).map(|h| h.0), Some(Target::Seek));
-        assert_eq!(hits.at(20, 0).map(|h| h.0), Some(Target::Pane(Pane::Main)));
+        let at = |x: u16| hits.at(x, 0).map(|h| h.0);
+        assert_eq!(at(4), Some(Target::Time));
+        assert_eq!(at(find(&text[0], "■")), Some(Target::Stop));
+        assert_eq!(at(70), Some(Target::Seek));
+        assert_eq!(at(79), Some(Target::Shade));
+        assert_eq!(at(20), Some(Target::TitleBar(Pane::Main)));
         assert_eq!(hits.at(20, 1), None);
+        // A narrow bar drops the buttons, then the seek bar.
+        let mut buf = Buffer::empty(Rect::new(0, 0, 40, 1));
+        let full = buf.area;
+        render_compact(&mut buf, full, &view, &theme::by_name("classic"), &mut hits);
+        assert_eq!(lines(&buf)[0], "▮▮ 01:07 3. Example Artist - Example   ▾");
     }
 
     #[test]
     fn geometry_reports_visualizer_capacity() {
-        let g = Geometry::new(Rect::new(0, 0, 80, 8));
-        assert_eq!(g.vis, Rect::new(27, 3, 52, 2));
-        assert_eq!(g.spectrum_bars(), 17);
-        assert_eq!(g.scope_points(), 104);
+        let g = Geometry::new(Rect::new(0, 0, 80, 9));
+        assert_eq!(g.well, Rect::new(3, 1, 39, 5));
+        assert_eq!(g.vis, Rect::new(4, 4, 37, 2));
+        assert_eq!(g.spectrum_bars(), SPECTRUM_BARS);
+        assert_eq!(g.scope_points(), 74);
+        assert_eq!(g.digit_width, 4);
+        assert_eq!(Geometry::new(Rect::new(0, 0, 80, 8)).vis, Rect::new(4, 4, 37, 1));
+        assert_eq!(Geometry::new(Rect::new(0, 0, 110, 9)).spectrum_bars(), SPECTRUM_BARS, "wider panes add no bars");
         let tiny = Geometry::new(Rect::new(0, 0, 4, 2));
         assert_eq!(tiny.spectrum_bars(), 0);
         assert_eq!(tiny.scope_points(), 0);

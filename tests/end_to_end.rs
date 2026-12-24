@@ -130,9 +130,9 @@ fn a_whole_session_from_the_command_line_to_quit() {
     s.wait("the first track to be heard", |app| app.player.info().is_some() && app.player.position() > Duration::from_millis(300));
     let screen = s.screen();
     assert!(screen.contains("1. alpha (0:20)"), "{screen}");
-    assert!(screen.contains("8 kHz") && screen.contains("stereo"), "{screen}");
+    assert!(screen.contains("8  kHz") && screen.contains("stereo"), "{screen}");
     assert!(screen.contains("playlist · 3") && screen.contains("2. bravo") && screen.contains("3. charlie"), "{screen}");
-    assert!(screen.contains("│▶"), "the play symbol: {screen}");
+    assert!(screen.contains("│O  ▶"), "the play symbol: {screen}");
 
     // Pause holds the position; pause again resumes.
     s.press('c');
@@ -217,7 +217,7 @@ fn a_whole_session_from_the_command_line_to_quit() {
     assert!(s.app.player.position() >= Duration::from_secs(19));
     s.wait("the end of the playlist", |app| app.player.state() == PlayState::Stopped);
     assert_eq!(s.app.player.playlist.current(), Some(2), "the last track stays current");
-    assert!(s.screen().contains("│■"), "the stop symbol");
+    assert!(s.screen().contains("│O  ■"), "the stop symbol");
 
     // Previous while stopped only selects; Play starts the selected track.
     s.press('z');

@@ -40,6 +40,10 @@ pub const MARQUEE_STEP: Duration = Duration::from_millis(220);
 pub const STATUS_TIME: Duration = Duration::from_millis(1500);
 /// How long an error or other notice stays up.
 pub const NOTICE_TIME: Duration = Duration::from_secs(5);
+/// How long a button stays drawn pressed after it was used.
+pub const PRESS_TIME: Duration = Duration::from_millis(150);
+/// The time is lit for this long, then dark for as long, while playback is paused.
+pub const BLINK_TIME: Duration = Duration::from_secs(1);
 /// Two presses on the same cell within this time make a double click.
 pub const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
@@ -96,6 +100,10 @@ pub struct App {
     /// Where a held seek bar points. The seek happens on release.
     seek_target: Option<f32>,
     last_click: Option<(Instant, u16, u16)>,
+    /// The button drawn pressed, and until when.
+    pressed: Option<(Target, Instant)>,
+    /// When playback was paused, which is where the blinking of the time starts.
+    paused_since: Option<Instant>,
     /// The theme to save when the one in use was only given on the command line.
     saved_theme: Option<String>,
     quit: bool,
@@ -150,6 +158,8 @@ impl App {
             drag: None,
             seek_target: None,
             last_click: None,
+            pressed: None,
+            paused_since: None,
             saved_theme: None,
             quit: false,
         };
@@ -235,6 +245,14 @@ impl App {
             PlayState::Stopped if self.last_state != PlayState::Stopped => self.analyzer.clear(),
             _ => {}
         }
+        match state {
+            PlayState::Paused if self.paused_since.is_none() => self.paused_since = Some(now),
+            PlayState::Paused => {}
+            _ => self.paused_since = None,
+        }
+        if self.pressed.is_some_and(|(_, until)| now >= until) {
+            self.pressed = None;
+        }
         self.last_state = state;
         if self.status.as_ref().is_some_and(|(_, until)| now >= *until) {
             self.status = None;
@@ -251,6 +269,26 @@ impl App {
         self.layout = Layout::compute(self.area, config.show_equalizer, config.show_playlist, config.compact);
         if !self.layout.visible().contains(&self.focus) {
             self.focus = Pane::Main;
+        }
+    }
+
+    /// The time for the display: minutes in two digits at least, dark while stopped
+    /// and in every other second of a pause. The colon always shows.
+    fn time_display(&self, now: Instant) -> String {
+        let text = self.player.time_text();
+        let (sign, rest) = text.strip_prefix('-').map_or(("", text.as_str()), |rest| ("-", rest));
+        let (minutes, seconds) = rest.split_once(':').unwrap_or(("0", "00"));
+        let lit = match (self.player.state(), self.paused_since) {
+            (PlayState::Stopped, _) => false,
+            (PlayState::Paused, Some(since)) => {
+                (now.saturating_duration_since(since).as_millis() / BLINK_TIME.as_millis()).is_multiple_of(2)
+            }
+            _ => true,
+        };
+        if lit {
+            format!("{sign}{minutes:0>2}:{seconds}")
+        } else {
+            format!("{}:  ", " ".repeat(minutes.len().max(2)))
         }
     }
 
@@ -280,8 +318,8 @@ impl App {
         };
         let vis = match config.vis_mode {
             _ if self.layout.compact => VisData::Off,
-            VisMode::Spectrum => VisData::Spectrum { bars: &bars, peaks: config.vis_peaks },
-            VisMode::Scope => VisData::Scope(&scope),
+            VisMode::Spectrum => VisData::Spectrum { bars: &bars, peaks: config.vis_peaks, style: config.vis_style },
+            VisMode::Scope => VisData::Scope(&scope, config.scope_style),
             VisMode::Off => VisData::Off,
         };
 
@@ -296,7 +334,7 @@ impl App {
                 (title, (elapsed.as_millis() / MARQUEE_STEP.as_millis()) as usize)
             }
         };
-        let time = self.player.time_text();
+        let time = self.time_display(now);
         let state = self.player.state();
         let info = self.player.info();
         let view = MainView {
@@ -312,7 +350,11 @@ impl App {
             khz: info.map(|i| (i.sample_rate + 500) / 1000),
             channels: info.map(|i| i.channels),
             vis,
-            seek: self.seek_target.filter(|_| self.player.seekable()).or_else(|| self.player.seek_fraction()),
+            seek: self
+                .seek_target
+                .filter(|_| self.player.seekable())
+                .or_else(|| self.player.seek_fraction())
+                .filter(|_| state != PlayState::Stopped),
             volume: config.volume as f32 / 100.0,
             balance: config.balance as f32 / 100.0,
             shuffle: self.player.playlist.shuffle(),
@@ -322,6 +364,7 @@ impl App {
             equalizer_shown: config.show_equalizer,
             playlist_shown: config.show_playlist,
             focused: self.focus == Pane::Main && self.dialog.is_none(),
+            pressed: self.pressed.map(|(target, _)| target),
         };
         if self.layout.compact {
             main_pane::render_compact(buf, self.layout.main, &view, &self.theme, &mut self.hits);
@@ -604,6 +647,15 @@ impl App {
                 return;
             }
             Target::Pane(_) | Target::Dialog | Target::DialogRow(_) => return,
+            Target::TitleBar(Pane::Main) if double => Action::ToggleCompact,
+            Target::TitleBar(_) => return,
+            Target::Shade => Action::ToggleCompact,
+            Target::Close(Pane::Equalizer) => Action::ToggleEqualizer,
+            Target::Close(Pane::Playlist) => Action::TogglePlaylist,
+            Target::Close(Pane::Main) => return,
+            Target::MainMenu => Action::OpenDialog(DialogKind::Help),
+            Target::FileInfo => Action::OpenDialog(DialogKind::FileInfo),
+            Target::VisMenu => Action::CycleVisualizer,
             Target::Previous => Action::Previous,
             Target::Play => Action::Play,
             Target::Pause => Action::Pause,
@@ -651,12 +703,12 @@ impl App {
     fn slide(&mut self, target: Target, rect: Rect, x: u16, y: u16, now: Instant) {
         match target {
             Target::Seek => {
-                let fraction = widgets::hslider_value(rect, x);
+                let fraction = widgets::hslider_value(rect, x, main_pane::seek_thumb(rect.width));
                 if let Some(duration) = self.player.duration() {
                     self.seek_target = Some(fraction);
                     let to = duration.mul_f32(fraction).as_secs();
                     let text = format!(
-                        "Seek to: {} / {} ({:.0}%)",
+                        "Seek to: {}/{} ({:.0}%)",
                         widgets::format_time(to),
                         widgets::format_time(duration.as_secs()),
                         fraction * 100.0
@@ -664,8 +716,13 @@ impl App {
                     self.say(text, now);
                 }
             }
-            Target::Volume => self.execute(Action::SetVolume(widgets::hslider_value(rect, x)), now),
-            Target::Balance => self.execute(Action::SetBalance(widgets::hslider_value(rect, x) * 2.0 - 1.0), now),
+            Target::Volume => {
+                self.execute(Action::SetVolume(widgets::hslider_value(rect, x, main_pane::THUMB)), now);
+            }
+            Target::Balance => {
+                let value = widgets::hslider_value(rect, x, main_pane::THUMB);
+                self.execute(Action::SetBalance(value * 2.0 - 1.0), now);
+            }
             Target::EqPreamp => self.execute(Action::EqSetPreamp(eq_pane::db_at(rect, y)), now),
             Target::EqBand(band) => self.execute(Action::EqSetBand(band, eq_pane::db_at(rect, y)), now),
             _ => {}
@@ -747,9 +804,9 @@ impl App {
 
     fn balance_text(balance: i8) -> String {
         match balance {
-            0 => "Balance: center".to_string(),
-            b if b < 0 => format!("Balance: {}% left", -(b as i32)),
-            b => format!("Balance: {b}% right"),
+            0 => "Balance: Center".to_string(),
+            b if b < 0 => format!("Balance: {}% Left", -(b as i32)),
+            b => format!("Balance: {b}% Right"),
         }
     }
 
@@ -760,6 +817,17 @@ impl App {
     /// Carries out one action.
     pub fn execute(&mut self, action: Action, now: Instant) {
         let cursor = self.player.playlist.cursor();
+        let button = match action {
+            Action::Previous => Some(Target::Previous),
+            Action::Play => Some(Target::Play),
+            Action::Pause => Some(Target::Pause),
+            Action::Stop | Action::StopWithFade => Some(Target::Stop),
+            Action::Next => Some(Target::Next),
+            _ => None,
+        };
+        if let Some(button) = button {
+            self.pressed = Some((button, now + PRESS_TIME));
+        }
         match action {
             Action::Previous => self.player.previous(),
             Action::Play => {
@@ -1079,7 +1147,7 @@ impl App {
             eq.bands_db[band] = if db.is_finite() { db.clamp(-EQ_MAX_DB, EQ_MAX_DB) } else { 0.0 };
         });
         let db = self.player.eq().bands_db[band];
-        self.say(format!("EQ {}: {}", BAND_NAMES[band], db_text(db)), now);
+        self.say(format!("EQ: {} {}", BAND_NAMES[band], db_text(db)), now);
     }
 
     fn set_preamp(&mut self, value: impl Fn(f32) -> f32, now: Instant) {
@@ -1088,7 +1156,7 @@ impl App {
             eq.preamp_db = if db.is_finite() { db.clamp(-EQ_MAX_DB, EQ_MAX_DB) } else { 0.0 };
         });
         let db = self.player.eq().preamp_db;
-        self.say(format!("EQ preamp: {}", db_text(db)), now);
+        self.say(format!("EQ: Preamp {}", db_text(db)), now);
     }
 }
 
@@ -1416,28 +1484,43 @@ mod tests {
     #[test]
     fn the_main_pane_shows_the_state_of_the_player() {
         let mut rig = rig(4);
+        /// Lit segments of the time on the first row of the display.
+        fn lit(rig: &mut Rig) -> usize {
+            rig.screen(80, 30)[1].chars().take(42).filter(|c| "┏┓┃━".contains(*c)).count()
+        }
         let text = rig.text(80, 30);
         assert!(text.contains("■"), "stopped symbol:\n{text}");
         assert!(text.contains("1. 1 (0:03)"));
+        assert_eq!(lit(&mut rig), 0, "the time is dark while stopped");
+        assert!(rig.screen(80, 30)[1].contains("▪"), "but its colon shows");
         assert!(text.contains("playlist · 4"));
 
         rig.press(KeyCode::Char('x'));
         rig.run_until_audible();
         rig.run("some audio", |app| app.player.position() > Duration::from_millis(1_100));
         let rows = rig.screen(80, 30);
-        assert!(rows[1].starts_with("│▶ "), "{}", rows[1]);
+        assert!(rows[1].starts_with("│O  ▶ "), "{}", rows[1]);
         assert!(rows[1].contains("1. 1 (0:03)"));
-        assert!(rows[2].contains("256 kbps") && rows[2].contains("8 kHz") && rows[2].contains("stereo"), "{}", rows[2]);
-        assert!(rows[4].contains("VOL") && rows[4].contains("BAL"));
-        assert!(rows[4].chars().any(|c| "▁▂▃▄▅▆▇█".contains(c)), "spectrum bars: {}", rows[4]);
-        assert!(rows[5].contains("●"), "seek bar: {}", rows[5]);
-        assert!(rows[6].contains("SHUF REP EQ PL"));
-        assert!(rows[19].contains("▶ 1. 1"), "current track marker: {}", rows[19]);
-        assert!(rows[19].ends_with("0:03│"));
+        assert!(rows[1].contains("┏━━┓ ┏━━┓ ▪ ┏━━┓    ┃"), "00:01 in segment digits: {}", rows[1]);
+        assert!(rows[3].contains("256  kbps") && rows[3].contains("8  kHz") && rows[3].contains("stereo"), "{}", rows[3]);
+        assert!(rows[5].contains("VOL") && rows[5].contains("BAL") && rows[5].contains("EQ") && rows[5].contains("PL"));
+        let display: String = rows[5].chars().take(42).collect();
+        assert!(display.chars().any(|c| "▁▂▃▄▅▆▇█".contains(c)), "spectrum bars: {display}");
+        assert!(rows[6].contains("█"), "seek bar: {}", rows[6]);
+        assert!(rows[7].contains("SHUFFLE") && rows[7].contains("REPEAT"));
+        assert!(rows[20].contains("▶ 1. 1"), "current track marker: {}", rows[20]);
+        assert!(rows[20].ends_with("0:03│"));
         assert!(rows[28].contains("/0:12"), "total time in the footer: {}", rows[28]);
 
         rig.press(KeyCode::Char('c'));
         assert!(rig.text(80, 30).contains("▮▮"));
+        // The time blinks while paused: lit for a second, dark for a second.
+        assert!(lit(&mut rig) > 0);
+        rig.advance(BLINK_TIME);
+        assert_eq!(lit(&mut rig), 0);
+        assert!(rig.screen(80, 30)[1].contains("▪"));
+        rig.advance(BLINK_TIME);
+        assert!(lit(&mut rig) > 0);
         // The compact bar keeps the essentials on one line.
         let bar = rig.text(60, 1);
         assert!(bar.contains("1. 1 (0:03)") && bar.contains("0:01"), "{bar}");
@@ -1471,14 +1554,14 @@ mod tests {
         assert_eq!(rig.app.status(), Some("Volume: 80%"));
         assert!(rig.screen(80, 24)[1].contains("Volume: 80%"));
         rig.press(KeyCode::Char(']'));
-        assert!(rig.screen(80, 24)[1].contains("Balance: 5% right"));
+        assert!(rig.screen(80, 24)[1].contains("Balance: 5% Right"));
         rig.advance(STATUS_TIME - Duration::from_millis(1));
-        assert!(rig.screen(80, 24)[1].contains("Balance: 5% right"));
+        assert!(rig.screen(80, 24)[1].contains("Balance: 5% Right"));
         rig.advance(Duration::from_millis(1));
         let back = rig.screen(80, 24)[1].clone();
         assert!(!back.contains("Balance") && rig.app.status().is_none(), "{back}");
         rig.press(KeyCode::Char('['));
-        assert_eq!(rig.app.status(), Some("Balance: center"));
+        assert_eq!(rig.app.status(), Some("Balance: Center"));
     }
 
     #[test]
@@ -1534,13 +1617,13 @@ mod tests {
 
         rig.press(KeyCode::Down);
         assert_eq!(eq(&rig).preamp_db, -1.0, "the preamp is selected first");
-        assert_eq!(rig.app.status(), Some("EQ preamp: -1.0 dB"));
+        assert_eq!(rig.app.status(), Some("EQ: Preamp -1.0 dB"));
         rig.press(KeyCode::Left);
         rig.press(KeyCode::Right);
         rig.press(KeyCode::Up);
         rig.press(KeyCode::Up);
         assert_eq!(eq(&rig).bands_db[0], 2.0);
-        assert_eq!(rig.app.status(), Some("EQ 60 Hz: +2.0 dB"));
+        assert_eq!(rig.app.status(), Some("EQ: 60 Hz +2.0 dB"));
         for _ in 0..30 {
             rig.press(KeyCode::Right);
             rig.press(KeyCode::Up);
@@ -1604,8 +1687,8 @@ mod tests {
             .map(|n| crate::playlist::model::Entry::new(Location::File(file.clone()), format!("Song {n}"), Some(Duration::from_secs(61))))
             .collect();
         rig.app.player.playlist.add(entries);
-        // 80x30 leaves the playlist twelve rows: nine of them entries.
-        rig.screen(80, 30);
+        // 80x31 leaves the playlist twelve rows: nine of them entries.
+        rig.screen(80, 31);
         let rows = rig.app.playlist_rows();
         assert_eq!(rows, 9);
         rig.click_on(Target::Pane(Pane::Playlist));
@@ -1615,7 +1698,7 @@ mod tests {
 
         for step in 1..=20 {
             rig.press(KeyCode::Down);
-            rig.screen(80, 30);
+            rig.screen(80, 31);
             assert_eq!(cursor(&rig), step);
             assert!(rig.app.scroll() <= step && step < rig.app.scroll() + rows, "cursor on screen at {step}");
         }
@@ -1624,14 +1707,14 @@ mod tests {
         rig.key(KeyCode::Up, KeyModifiers::SHIFT);
         rig.key(KeyCode::Up, KeyModifiers::SHIFT);
         assert_eq!(selected(&rig), vec![18, 19, 20]);
-        assert!(rig.text(80, 30).contains("3:03/40:40"), "selected and total time in the footer");
+        assert!(rig.text(80, 31).contains("3:03/40:40"), "selected and total time in the footer");
         rig.press(KeyCode::PageUp);
         assert_eq!(cursor(&rig), 10);
         rig.press(KeyCode::End);
-        rig.screen(80, 30);
+        rig.screen(80, 31);
         assert_eq!((cursor(&rig), rig.app.scroll()), (39, 31));
         rig.press(KeyCode::Home);
-        rig.screen(80, 30);
+        rig.screen(80, 31);
         assert_eq!((cursor(&rig), rig.app.scroll()), (0, 0));
         rig.press(KeyCode::Up);
         assert_eq!(cursor(&rig), 0);
@@ -1639,17 +1722,17 @@ mod tests {
         // The wheel scrolls the view without moving the cursor.
         let row = rig.area(Target::PlaylistRow(2));
         rig.mouse(MouseEventKind::ScrollDown, row.x, row.y, KeyModifiers::NONE);
-        rig.screen(80, 30);
+        rig.screen(80, 31);
         assert_eq!((cursor(&rig), rig.app.scroll()), (0, 3));
         for _ in 0..30 {
             rig.mouse(MouseEventKind::ScrollDown, row.x, row.y, KeyModifiers::NONE);
         }
-        rig.screen(80, 30);
+        rig.screen(80, 31);
         assert_eq!(rig.app.scroll(), 31, "never past the end");
         for _ in 0..30 {
             rig.mouse(MouseEventKind::ScrollUp, row.x, row.y, KeyModifiers::NONE);
         }
-        rig.screen(80, 30);
+        rig.screen(80, 31);
         assert_eq!(rig.app.scroll(), 0);
 
         // Click selects, Ctrl+click toggles, Shift+click selects a range.
@@ -1683,7 +1766,7 @@ mod tests {
         assert_eq!(selected(&rig), vec![5]);
 
         // A double click plays the row.
-        rig.screen(80, 30);
+        rig.screen(80, 31);
         let r2 = at(&rig, 2);
         rig.advance(Duration::from_secs(1));
         rig.down(r2.x, r2.y);
@@ -1693,7 +1776,7 @@ mod tests {
         rig.down(r2.x, r2.y);
         assert_eq!(rig.app.player.state(), PlayState::Playing);
         assert_eq!(rig.app.player.playlist.current(), Some(2));
-        let text = rig.screen(80, 30);
+        let text = rig.screen(80, 31);
         assert!(text.iter().any(|row| row.starts_with("│▶") && row.contains(" 3. Song 3") && row.contains("1:01")), "current marker, index, title and time:\n{}", text.join("\n"));
         // Two slow clicks are not a double click.
         let r3 = at(&rig, 3);
@@ -1711,7 +1794,7 @@ mod tests {
         assert_eq!(selected(&rig).len(), 39);
 
         // Footer buttons open their dialogs.
-        rig.screen(80, 30);
+        rig.screen(80, 31);
         rig.click_on(Target::PlaylistButton(2));
         assert_eq!(rig.app.dialog(), Some(DialogKind::AddUrl));
     }
@@ -1777,10 +1860,10 @@ mod tests {
         rig.advance(Duration::from_secs(1));
         rig.down(seek.x + seek.width / 2, seek.y);
         let held = rig.app.status().unwrap().to_string();
-        assert!(held.starts_with("Seek to: 0:1") && held.contains("/ 0:30 (5"), "{held}");
+        assert!(held.starts_with("Seek to: 0:1") && held.contains("/0:30 (5"), "{held}");
         assert!(rig.app.player.position() < Duration::from_secs(5), "no seek while the button is held");
         rig.drag(seek.right() + 50, 0);
-        assert_eq!(rig.app.status(), Some("Seek to: 0:30 / 0:30 (100%)"));
+        assert_eq!(rig.app.status(), Some("Seek to: 0:30/0:30 (100%)"));
         rig.drag(seek.x + seek.width / 4, seek.y + 3);
         rig.up(0, 0);
         let position = rig.app.player.position();

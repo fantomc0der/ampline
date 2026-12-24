@@ -38,6 +38,30 @@ pub enum VisMode {
     Off,
 }
 
+/// How the bars of the spectrum analyzer are colored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VisStyle {
+    /// Each height has its color, so a tall bar runs through all of them.
+    #[default]
+    Normal,
+    /// The colors follow the tip of each bar.
+    Fire,
+    /// Each bar has the one color of its height.
+    Line,
+}
+
+/// How the oscilloscope trace is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScopeStyle {
+    Dots,
+    #[default]
+    Lines,
+    /// Filled between the trace and the center line.
+    Solid,
+}
+
 /// How quickly visualizer bars and peak markers fall.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -92,6 +116,8 @@ pub struct Config {
     pub compact: bool,
     pub vis_mode: VisMode,
     pub vis_peaks: bool,
+    pub vis_style: VisStyle,
+    pub scope_style: ScopeStyle,
     pub vis_falloff: FalloffSpeed,
     pub peak_falloff: FalloffSpeed,
     pub mouse: bool,
@@ -158,6 +184,8 @@ impl Default for Config {
             compact: false,
             vis_mode: VisMode::default(),
             vis_peaks: true,
+            vis_style: VisStyle::default(),
+            scope_style: ScopeStyle::default(),
             vis_falloff: FalloffSpeed::default(),
             peak_falloff: FalloffSpeed::Slow,
             mouse: true,
@@ -464,6 +492,8 @@ mod tests {
             compact: true,
             vis_mode: VisMode::Scope,
             vis_peaks: false,
+            vis_style: VisStyle::Fire,
+            scope_style: ScopeStyle::Solid,
             vis_falloff: FalloffSpeed::Faster,
             peak_falloff: FalloffSpeed::Slower,
             mouse: false,

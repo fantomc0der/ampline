@@ -9,6 +9,18 @@ use super::layout::Pane;
 pub enum Target {
     /// Anywhere in a pane that is not a control; clicking focuses the pane.
     Pane(Pane),
+    /// The title bar of a pane. A double click on the main one switches compact mode.
+    TitleBar(Pane),
+    /// The mark that switches compact mode.
+    Shade,
+    /// The mark that hides a pane.
+    Close(Pane),
+    /// The letter that opens the main menu.
+    MainMenu,
+    /// The letter that opens the file info.
+    FileInfo,
+    /// The letter that opens the visualizer options.
+    VisMenu,
     Seek,
     Volume,
     Balance,

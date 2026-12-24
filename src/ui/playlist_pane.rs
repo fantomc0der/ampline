@@ -187,7 +187,7 @@ fn render_scrollbar(buf: &mut Buffer, area: Rect, scroll: usize, len: usize, the
     let last = len - rows;
     let top = (scroll * (rows - thumb) + last / 2) / last;
     for i in 0..rows {
-        let (symbol, color) = if i >= top && i < top + thumb { ("█", theme.fill) } else { ("│", theme.track) };
+        let (symbol, color) = if i >= top && i < top + thumb { ("█", theme.rail) } else { ("│", theme.track) };
         widgets::put(buf, area, area.x, area.y + i as u16, symbol, Style::new().fg(color).bg(theme.bg));
     }
 }
@@ -408,7 +408,7 @@ mod tests {
             let (buf, _) = draw(40, 13, &v);
             let rows: Vec<u16> = (1..11).filter(|&y| buf[(38, y)].symbol() == "█").collect();
             for y in 1..11 {
-                let expected = if rows.contains(&y) { theme.fill } else { theme.track };
+                let expected = if rows.contains(&y) { theme.rail } else { theme.track };
                 assert_eq!(buf[(38, y)].fg, expected);
             }
             rows

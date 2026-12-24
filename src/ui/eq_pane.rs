@@ -236,7 +236,7 @@ fn render_slider(buf: &mut Buffer, slot: Rect, db: f32, enabled: bool, theme: &T
         let (symbol, st) = if row == knob {
             (KNOBS[usize::from(level % 8)], style(theme.knob))
         } else if (row >= center && row < knob) || (row <= center && row > knob) {
-            ("┃", style(theme.fill))
+            ("┃", style(theme.rail))
         } else {
             ("│", Style::new().fg(theme.track).bg(theme.bg))
         };
@@ -425,7 +425,7 @@ mod tests {
         assert_eq!(buf[(4, 1)].fg, theme.dim);
         let slot = Geometry::new(buf.area).bands[0];
         assert_eq!(buf[(column(slot), slot.y)].fg, theme.knob);
-        assert_eq!(buf[(column(slot), slot.y + 1)].fg, theme.fill);
+        assert_eq!(buf[(column(slot), slot.y + 1)].fg, theme.rail);
         assert_eq!(buf[(column(slot), slot.y + 4)].fg, theme.track);
 
         eq.enabled = false;

@@ -46,6 +46,8 @@ struct Planned {
 
 /// Balance values this close to the middle snap to it.
 const BALANCE_SNAP: f32 = 0.1;
+/// What the title line shows when there is no track.
+pub const IDLE_TITLE: &str = concat!("ampline ", env!("CARGO_PKG_VERSION"));
 
 pub struct Player {
     engine: Engine,
@@ -777,13 +779,14 @@ impl Player {
         }
     }
 
-    /// The title line: position in the playlist, title and length of the current entry.
+    /// The title line: position in the playlist, title and length of the current entry,
+    /// or the name and version of the program when there is none.
     pub fn title(&self) -> String {
         let playing = self.now.as_ref().filter(|_| !self.detached).and_then(|n| self.playlist.index_of(n.entry));
         let Some(index) = playing.or_else(|| self.playlist.current()) else {
-            return "ampline".to_string();
+            return IDLE_TITLE.to_string();
         };
-        let Some(entry) = self.playlist.get(index) else { return "ampline".to_string() };
+        let Some(entry) = self.playlist.get(index) else { return IDLE_TITLE.to_string() };
         let stream_title = self.now.as_ref().filter(|n| n.entry == entry.id).and_then(|n| n.stream_title.as_deref());
         let title = match stream_title {
             Some(stream) if stream != entry.title => format!("{stream} [{}]", entry.title),
@@ -1088,7 +1091,7 @@ mod tests {
         rig.player.stop();
         rig.player.play_index(3);
         rig.player.tick();
-        assert_eq!(rig.player.title(), "ampline");
+        assert_eq!(rig.player.title(), IDLE_TITLE);
         assert_eq!(rig.player.time_text(), "0:00");
         assert_eq!(rig.player.seek_fraction(), None);
     }
@@ -1533,7 +1536,7 @@ mod tests {
         p.playlist_changed();
         assert_eq!(p.state(), PlayState::Playing);
         run(p, "stopped with nothing left", |p| p.state() == PlayState::Stopped);
-        assert_eq!(p.title(), "ampline");
+        assert_eq!(p.title(), IDLE_TITLE);
     }
 
     #[test]

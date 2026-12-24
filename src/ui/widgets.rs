@@ -7,6 +7,8 @@ use ratatui::style::{Color, Style};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use super::theme::Theme;
+use crate::config::{ScopeStyle, VisStyle};
 use crate::vis::Bar;
 
 /// Display width of text in terminal cells.
@@ -134,130 +136,144 @@ pub fn fill(buf: &mut Buffer, area: Rect, style: Style) {
     }
 }
 
-/// Rows of a large glyph, 5 pixel rows of up to 3 pixels, top to bottom.
-/// Bit 2 is the left pixel.
-fn glyph(c: char) -> Option<(u8, [u8; 5])> {
+/// Height in rows of text drawn by [`big_text`].
+pub const BIG_ROWS: u16 = 3;
+
+/// The left, middle and right parts of each row of a segment digit. The middle part
+/// is repeated to make the digit wider.
+type Segments = [(&'static str, &'static str, &'static str); 3];
+
+fn segments(c: char) -> Option<Segments> {
     Some(match c {
-        '0' => (3, [0b111, 0b101, 0b101, 0b101, 0b111]),
-        '1' => (3, [0b010, 0b110, 0b010, 0b010, 0b111]),
-        '2' => (3, [0b111, 0b001, 0b111, 0b100, 0b111]),
-        '3' => (3, [0b111, 0b001, 0b111, 0b001, 0b111]),
-        '4' => (3, [0b101, 0b101, 0b111, 0b001, 0b001]),
-        '5' => (3, [0b111, 0b100, 0b111, 0b001, 0b111]),
-        '6' => (3, [0b111, 0b100, 0b111, 0b101, 0b111]),
-        '7' => (3, [0b111, 0b001, 0b001, 0b001, 0b001]),
-        '8' => (3, [0b111, 0b101, 0b111, 0b101, 0b111]),
-        '9' => (3, [0b111, 0b101, 0b111, 0b001, 0b111]),
-        '-' => (3, [0b000, 0b000, 0b111, 0b000, 0b000]),
-        ':' => (1, [0b0, 0b1, 0b0, 0b1, 0b0]),
-        ' ' => (3, [0; 5]),
+        '0' => [("┏", "━", "┓"), ("┃", " ", "┃"), ("┗", "━", "┛")],
+        '1' => [(" ", " ", "┃"), (" ", " ", "┃"), (" ", " ", "┃")],
+        '2' => [("━", "━", "┓"), ("┏", "━", "┛"), ("┗", "━", "━")],
+        '3' => [("━", "━", "┓"), ("━", "━", "┫"), ("━", "━", "┛")],
+        '4' => [("┃", " ", "┃"), ("┗", "━", "┫"), (" ", " ", "┃")],
+        '5' => [("┏", "━", "━"), ("┗", "━", "┓"), ("━", "━", "┛")],
+        '6' => [("┏", "━", "━"), ("┣", "━", "┓"), ("┗", "━", "┛")],
+        '7' => [("━", "━", "┓"), (" ", " ", "┃"), (" ", " ", "┃")],
+        '8' => [("┏", "━", "┓"), ("┣", "━", "┫"), ("┗", "━", "┛")],
+        '9' => [("┏", "━", "┓"), ("┗", "━", "┫"), ("━", "━", "┛")],
+        ' ' => [(" ", " ", " "); 3],
         _ => return None,
     })
 }
 
-/// Height in rows of text drawn by [`big_text`].
-pub const BIG_ROWS: u16 = 3;
+/// Cells one character of [`big_text`] takes, or `None` for a character it skips.
+fn big_char_width(c: char, digit_width: u16) -> Option<u16> {
+    match c {
+        ':' => Some(1),
+        '-' => Some(2),
+        _ => segments(c).map(|_| digit_width.max(2)),
+    }
+}
 
-/// Cells [`big_text`] needs for this text.
-pub fn big_width(text: &str) -> u16 {
+/// Cells [`big_text`] needs for this text with digits of `digit_width` cells.
+pub fn big_width(text: &str, digit_width: u16) -> u16 {
     let mut total = 0u16;
     for c in text.chars() {
-        if let Some((w, _)) = glyph(c) {
-            total = total.saturating_add(w as u16 + 1);
+        if let Some(w) = big_char_width(c, digit_width) {
+            total = total.saturating_add(w + 1);
         }
     }
     total.saturating_sub(1)
 }
 
-/// Draws digits, `:` and `-` three rows high using half-block characters.
-/// Characters without a glyph are skipped. Returns the cells used.
-pub fn big_text(buf: &mut Buffer, area: Rect, x: u16, y: u16, text: &str, style: Style) -> u16 {
+/// Draws digits, `:`, `-` and blanks three rows high as segment digits made of
+/// box-drawing lines. Characters without a glyph are skipped. Returns the cells used.
+pub fn big_text(buf: &mut Buffer, area: Rect, x: u16, y: u16, text: &str, digit_width: u16, style: Style) -> u16 {
     let mut cx = x;
     for c in text.chars() {
-        let Some((w, rows)) = glyph(c) else { continue };
-        for row in 0..BIG_ROWS {
-            let top = rows[row as usize * 2];
-            let bottom = rows.get(row as usize * 2 + 1).copied().unwrap_or(0);
-            for col in 0..w {
-                let mask = 1 << (w - 1 - col);
-                let symbol = match (top & mask != 0, bottom & mask != 0) {
-                    (true, true) => "█",
-                    (true, false) => "▀",
-                    (false, true) => "▄",
-                    (false, false) => " ",
-                };
-                put(buf, area, cx.saturating_add(col as u16), y.saturating_add(row), symbol, style);
+        let Some(w) = big_char_width(c, digit_width) else { continue };
+        match c {
+            ':' => {
+                put(buf, area, cx, y, "▪", style);
+                put(buf, area, cx, y.saturating_add(2), "▪", style);
+            }
+            '-' => {
+                put(buf, area, cx, y.saturating_add(1), "━━", style);
+            }
+            _ => {
+                let rows = segments(c).unwrap_or([(" ", " ", " "); 3]);
+                for (row, (left, middle, right)) in rows.into_iter().enumerate() {
+                    let ry = y.saturating_add(row as u16);
+                    put(buf, area, cx, ry, left, style);
+                    for col in 1..w - 1 {
+                        put(buf, area, cx.saturating_add(col), ry, middle, style);
+                    }
+                    put(buf, area, cx.saturating_add(w - 1), ry, right, style);
+                }
             }
         }
-        cx = cx.saturating_add(w as u16 + 1);
+        cx = cx.saturating_add(w + 1);
     }
     cx.saturating_sub(x).saturating_sub(1)
 }
 
-/// Colors of a slider.
+/// How a horizontal slider is drawn.
 #[derive(Clone, Copy, Debug)]
 pub struct SliderStyle {
-    pub track: Style,
-    pub fill: Style,
-    pub knob: Style,
+    /// The groove, drawn with `glyph` in every cell the thumb does not cover.
+    pub groove: Style,
+    pub glyph: &'static str,
+    pub thumb: Style,
+    /// Width of the thumb in cells.
+    pub thumb_cells: u16,
 }
 
-/// Draws a one-row horizontal slider. `value` runs from 0 (left) to 1 (right).
-/// With `from_center` the filled part grows from the middle, for balance.
-pub fn hslider(buf: &mut Buffer, area: Rect, value: f32, from_center: bool, style: SliderStyle) {
+/// Draws the groove of a slider without a thumb.
+pub fn groove(buf: &mut Buffer, area: Rect, style: SliderStyle) {
+    let area = area.intersection(buf.area);
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            buf[(x, y)].set_symbol(style.glyph).set_style(style.groove);
+        }
+    }
+}
+
+/// Draws a one-row horizontal slider. `value` runs from 0 (left) to 1 (right). The
+/// thumb moves in steps of half a cell.
+pub fn hslider(buf: &mut Buffer, area: Rect, value: f32, style: SliderStyle) {
     let area = area.intersection(buf.area);
     if area.width == 0 || area.height == 0 {
         return;
     }
+    groove(buf, Rect { height: 1, ..area }, style);
     let v = if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 };
-    let last = area.width - 1;
-    let knob = (v * last as f32).round() as u16;
-    let center = last / 2;
-    for i in 0..area.width {
-        let filled = if from_center { (i >= center && i <= knob) || (i <= center && i >= knob) } else { i <= knob };
-        let (symbol, st) = if i == knob {
-            ("●", style.knob)
-        } else if filled {
-            ("━", style.fill)
-        } else {
-            ("─", style.track)
-        };
-        buf[(area.x + i, area.y)].set_symbol(symbol).set_style(st);
+    let thumb = style.thumb_cells.clamp(1, area.width);
+    // Position of the thumb's left edge in half cells.
+    let half = (v * f32::from(2 * (area.width - thumb))).round() as u16;
+    let first = area.x + half / 2;
+    let mut cell = |x: u16, symbol: &str| {
+        if x < area.right() {
+            buf[(x, area.y)].set_symbol(symbol).set_style(style.thumb);
+        }
+    };
+    if half.is_multiple_of(2) {
+        for i in 0..thumb {
+            cell(first + i, "█");
+        }
+    } else {
+        cell(first, "▐");
+        for i in 1..thumb {
+            cell(first + i, "█");
+        }
+        cell(first + thumb, "▌");
     }
 }
 
-/// The slider value for a pointer at column `x`, for a slider drawn in `area`.
+/// The slider value for a pointer at column `x`, for a slider drawn in `area` with a
+/// thumb of `thumb_cells`: the value that centers the thumb under the pointer.
 /// Columns outside the slider give 0 or 1.
-pub fn hslider_value(area: Rect, x: u16) -> f32 {
-    if area.width <= 1 {
+pub fn hslider_value(area: Rect, x: u16, thumb_cells: u16) -> f32 {
+    let thumb = thumb_cells.clamp(1, area.width.max(1));
+    if area.width <= thumb {
         return 0.0;
     }
-    let offset = x.saturating_sub(area.x).min(area.width - 1);
-    offset as f32 / (area.width - 1) as f32
-}
-
-/// Draws a one-column vertical slider. `value` runs from -1 (bottom) to 1 (top);
-/// the part between the middle and the knob is filled.
-pub fn vslider(buf: &mut Buffer, area: Rect, value: f32, style: SliderStyle) {
-    let area = area.intersection(buf.area);
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-    let v = if value.is_finite() { value.clamp(-1.0, 1.0) } else { 0.0 };
-    let last = area.height - 1;
-    let knob = ((1.0 - v) / 2.0 * last as f32).round() as u16;
-    let center = last / 2;
-    for i in 0..area.height {
-        let filled = (i >= center && i <= knob) || (i <= center && i >= knob);
-        let (symbol, st) = if i == knob {
-            ("■", style.knob)
-        } else if filled {
-            ("┃", style.fill)
-        } else {
-            ("│", style.track)
-        };
-        buf[(area.x, area.y + i)].set_symbol(symbol).set_style(st);
-    }
+    let travel = f32::from(area.width - thumb);
+    let pointer = f32::from(x.saturating_sub(area.x).min(area.width - 1)) + 0.5;
+    ((pointer - f32::from(thumb) / 2.0) / travel).clamp(0.0, 1.0)
 }
 
 /// The slider value in -1..=1 for a pointer at row `y`, for a slider drawn in `area`.
@@ -269,54 +285,130 @@ pub fn vslider_value(area: Rect, y: u16) -> f32 {
     1.0 - 2.0 * offset as f32 / (area.height - 1) as f32
 }
 
+/// The lit and unlit glyphs of a lamp. They differ in shape as well as in color.
+pub fn led_glyph(on: bool) -> &'static str {
+    if on { "■" } else { "□" }
+}
+
+/// Draws a button: the label with a space either side on the button face. Returns
+/// the cells used.
+pub fn tile(buf: &mut Buffer, clip: Rect, x: u16, y: u16, label: &str, style: Style) -> u16 {
+    put(buf, clip, x, y, &format!(" {label} "), style)
+}
+
+/// Cells a [`tile`] with this label takes.
+pub fn tile_width(label: &str) -> u16 {
+    width(label) as u16 + 2
+}
+
+/// Draws a latching button: a lamp followed by the button. Returns the cells used.
+pub fn led_tile(buf: &mut Buffer, clip: Rect, (x, y): (u16, u16), label: &str, on: bool, pressed: bool, theme: &Theme) -> u16 {
+    let lamp = put(buf, clip, x, y, led_glyph(on), theme.led(on));
+    lamp + tile(buf, clip, x.saturating_add(lamp), y, label, theme.tile(pressed))
+}
+
+/// Cells a [`led_tile`] with this label takes.
+pub fn led_tile_width(label: &str) -> u16 {
+    tile_width(label) + 1
+}
+
+/// Draws the frame of a pane or dialog: a title bar with the caption between two
+/// rails, and a thin border on the other sides. Returns the area inside.
+pub fn window(buf: &mut Buffer, area: Rect, caption: &str, focused: bool, theme: &Theme) -> Rect {
+    let area = area.intersection(buf.area);
+    fill(buf, area, theme.base());
+    if area.width < 2 || area.height < 2 {
+        return Rect::default();
+    }
+    let border = theme.border(focused);
+    let rails = theme.rails(focused);
+    let (left, right, top, bottom) = (area.x, area.right() - 1, area.y, area.bottom() - 1);
+    for x in left + 1..right {
+        buf[(x, top)].set_symbol("═").set_style(rails);
+        buf[(x, bottom)].set_symbol("─").set_style(border);
+    }
+    for y in top + 1..bottom {
+        buf[(left, y)].set_symbol("│").set_style(border);
+        buf[(right, y)].set_symbol("│").set_style(border);
+    }
+    for (x, y, symbol, style) in
+        [(left, top, "╒", rails), (right, top, "╕", rails), (left, bottom, "└", border), (right, bottom, "┘", border)]
+    {
+        buf[(x, y)].set_symbol(symbol).set_style(style);
+    }
+    let room = area.width.saturating_sub(6) as usize;
+    let label = format!(" {} ", fit(caption, room));
+    let used = width(&label) as u16;
+    if used >= 3 {
+        let x = area.x + (area.width - used) / 2;
+        put(buf, area, x, top, &label, theme.caption(focused));
+    }
+    Rect::new(area.x + 1, area.y + 1, area.width - 2, area.height - 2)
+}
+
 const EIGHTHS: [&str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
 
-/// How many bars of `bar_width` cells with a one-cell gap fit in `width` cells.
-pub fn bar_count(width: u16, bar_width: u16) -> usize {
+/// How many bars of `bar_width` cells, `gap` cells apart, fit in `width` cells.
+pub fn bar_count(width: u16, bar_width: u16, gap: u16) -> usize {
     if bar_width == 0 {
         return 0;
     }
-    ((width as usize + 1) / (bar_width as usize + 1)).max(usize::from(width > 0))
+    ((width as usize + gap as usize) / (bar_width as usize + gap as usize)).max(usize::from(width > 0))
 }
 
-/// Draws spectrum bars with eighth-block resolution. Each bar is `bar_width` cells wide
-/// with a one-cell gap. `color` maps a height between 0 and 1 to a color.
-pub fn spectrum(
-    buf: &mut Buffer,
-    area: Rect,
-    bars: &[Bar],
-    bar_width: u16,
-    peaks: Option<Color>,
-    bg: Color,
-    color: impl Fn(f32) -> Color,
-) {
+/// Shape and colors of the spectrum analyzer.
+#[derive(Clone, Copy, Debug)]
+pub struct SpectrumStyle {
+    pub bar_width: u16,
+    pub gap: u16,
+    pub coloring: VisStyle,
+    /// Color of the peak caps, or `None` to leave them out.
+    pub peaks: Option<Color>,
+    pub bg: Color,
+}
+
+/// Draws spectrum bars with eighth-block resolution. `ramp` maps a height between 0
+/// and 1 to a color. Each half row is one color band; a cell the bar only partly fills
+/// takes the color of its lower band.
+pub fn spectrum(buf: &mut Buffer, area: Rect, bars: &[Bar], style: SpectrumStyle, ramp: impl Fn(f32) -> Color) {
     let area = area.intersection(buf.area);
-    if area.width == 0 || area.height == 0 || bar_width == 0 {
+    if area.width == 0 || area.height == 0 || style.bar_width == 0 {
         return;
     }
     let levels = area.height as usize * 8;
+    let bands = area.height as usize * 2;
     for (i, bar) in bars.iter().enumerate() {
-        let x0 = area.x as usize + i * (bar_width as usize + 1);
+        let x0 = area.x as usize + i * (style.bar_width as usize + style.gap as usize);
         if x0 >= area.right() as usize {
             break;
         }
-        let level = unit(bar.level);
-        let lit = (level * levels as f32).round() as usize;
-        let peak_row = peaks.and_then(|_| {
+        let lit = (unit(bar.level) * levels as f32).round() as usize;
+        // The color of a band: by its own height, by its distance from the tip of the
+        // bar, or one color for the whole bar.
+        let band_color = |band: usize| {
+            let height = (band as f32 + 0.5) / bands as f32;
+            match style.coloring {
+                VisStyle::Normal => ramp(height),
+                VisStyle::Fire => ramp(1.0 - (lit as f32 / levels as f32 - height).max(0.0)),
+                VisStyle::Line => ramp(lit as f32 / levels as f32),
+            }
+        };
+        let peak = style.peaks.and_then(|color| {
             let peak = (unit(bar.peak) * levels as f32).round() as usize;
-            (peak > lit && peak > 0).then(|| (peak - 1) / 8)
+            (peak > lit && peak > 0).then(|| ((peak - 1) / 8, (peak - 1) % 8, color))
         });
         for row in 0..area.height as usize {
             let y = area.bottom() - 1 - row as u16;
             let in_row = lit.saturating_sub(row * 8).min(8);
-            let (symbol, fg) = if in_row > 0 {
-                (EIGHTHS[in_row], color((row as f32 + 0.5) / area.height as f32))
-            } else if peak_row == Some(row) {
-                ("▔", peaks.unwrap_or(bg))
-            } else {
-                (" ", bg)
+            let (symbol, fg, bg) = match (in_row, peak) {
+                (8, _) => ("▄", band_color(row * 2), band_color(row * 2 + 1)),
+                (1..8, _) => (EIGHTHS[in_row], band_color(row * 2), style.bg),
+                (_, Some((peak_row, step, color))) if peak_row == row => {
+                    (["▁", "▁", "▁", "━", "━", "▔", "▔", "▔"][step], color, style.bg)
+                }
+                _ => (" ", style.bg, style.bg),
             };
-            for dx in 0..bar_width as usize {
+            for dx in 0..style.bar_width as usize {
                 let x = x0 + dx;
                 if x < area.right() as usize {
                     buf[(x as u16, y)].set_symbol(symbol).set_fg(fg).set_bg(bg);
@@ -328,22 +420,26 @@ pub fn spectrum(
 
 /// Draws an oscilloscope trace with braille dots: two samples per cell across,
 /// four dot rows per cell. `samples` are in -1..=1, and there should be `area.width * 2`.
-pub fn scope(buf: &mut Buffer, area: Rect, samples: &[f32], fg: Color, bg: Color) {
+/// `colors` are for the rows at the center line and for the rows away from it.
+pub fn scope(buf: &mut Buffer, area: Rect, samples: &[f32], style: ScopeStyle, colors: [Color; 2], bg: Color) {
     let area = area.intersection(buf.area);
     if area.width == 0 || area.height == 0 {
         return;
     }
     let dot_rows = area.height as usize * 4;
+    let center = (dot_rows - 1) / 2;
     let mut grid = vec![0u8; area.width as usize * area.height as usize];
     let mut previous: Option<usize> = None;
     for (i, sample) in samples.iter().take(area.width as usize * 2).enumerate() {
         let v = if sample.is_finite() { sample.clamp(-1.0, 1.0) } else { 0.0 };
         let row = (((1.0 - v) / 2.0) * (dot_rows - 1) as f32).round() as usize;
-        // Join to the previous point so steep parts of the wave stay connected.
-        let (from, to) = match previous {
-            Some(p) if p < row => (p + 1, row),
-            Some(p) if p > row => (row, p - 1),
-            _ => (row, row),
+        let (from, to) = match (style, previous) {
+            (ScopeStyle::Dots, _) => (row, row),
+            (ScopeStyle::Solid, _) => (row.min(center), row.max(center)),
+            // Join to the previous point so steep parts of the wave stay connected.
+            (ScopeStyle::Lines, Some(p)) if p < row => (p + 1, row),
+            (ScopeStyle::Lines, Some(p)) if p > row => (row, p - 1),
+            (ScopeStyle::Lines, _) => (row, row),
         };
         for r in from..=to {
             let cell = (r / 4) * area.width as usize + i / 2;
@@ -361,11 +457,16 @@ pub fn scope(buf: &mut Buffer, area: Rect, samples: &[f32], fg: Color, bg: Color
         }
         previous = Some(row);
     }
+    let middle = (area.height as usize - 1) as f32 / 2.0;
     for (index, bits) in grid.iter().enumerate() {
-        let x = area.x + (index % area.width as usize) as u16;
-        let y = area.y + (index / area.width as usize) as u16;
+        let column = index % area.width as usize;
+        let row = index / area.width as usize;
+        let near = (row as f32 - middle).abs() < 1.0;
         let symbol = char::from_u32(0x2800 + *bits as u32).unwrap_or(' ');
-        buf[(x, y)].set_char(symbol).set_fg(fg).set_bg(bg);
+        buf[(area.x + column as u16, area.y + row as u16)]
+            .set_char(symbol)
+            .set_fg(if near { colors[0] } else { colors[1] })
+            .set_bg(bg);
     }
 }
 
@@ -459,79 +560,106 @@ mod tests {
     }
 
     #[test]
-    fn big_text_draws_three_rows_and_reports_its_width() {
+    fn big_text_draws_segment_digits_and_reports_its_width() {
         let mut buf = Buffer::empty(Rect::new(0, 0, 13, 3));
         let full = buf.area;
-        let used = big_text(&mut buf, full, 0, 0, "1:07", Style::new());
-        assert_eq!(used, big_width("1:07"));
+        let used = big_text(&mut buf, full, 0, 0, "1:07", 3, Style::new());
+        assert_eq!(used, big_width("1:07", 3));
         assert_eq!(used, 13);
-        assert_eq!(row(&buf, 0), "▄█  ▄ █▀█ ▀▀█");
-        assert_eq!(row(&buf, 1), " █  ▄ █ █   █");
-        assert_eq!(row(&buf, 2), "▀▀▀   ▀▀▀   ▀");
+        assert_eq!(row(&buf, 0), "  ┃ ▪ ┏━┓ ━━┓");
+        assert_eq!(row(&buf, 1), "  ┃   ┃ ┃   ┃");
+        assert_eq!(row(&buf, 2), "  ┃ ▪ ┗━┛   ┃");
+    }
+
+    #[test]
+    fn big_text_widens_digits_and_draws_the_minus_sign() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 12, 3));
+        let full = buf.area;
+        assert_eq!(big_text(&mut buf, full, 0, 0, "-25", 4, Style::new()), 12);
+        assert_eq!(row(&buf, 0), "   ━━━┓ ┏━━━");
+        assert_eq!(row(&buf, 1), "━━ ┏━━┛ ┗━━┓");
+        assert_eq!(row(&buf, 2), "   ┗━━━ ━━━┛");
+    }
+
+    #[test]
+    fn big_text_keeps_the_place_of_unlit_digits() {
+        assert_eq!(big_width("  :  ", 3), big_width("12:34", 3));
+        let mut buf = Buffer::empty(Rect::new(0, 0, 17, 3));
+        let full = buf.area;
+        big_text(&mut buf, full, 0, 0, "  :  ", 3, Style::new());
+        assert_eq!(row(&buf, 0), "        ▪        ");
+        assert_eq!(row(&buf, 1).trim(), "");
     }
 
     #[test]
     fn big_text_skips_unknown_characters_and_clips() {
         let mut buf = Buffer::empty(Rect::new(0, 0, 4, 2));
         let full = buf.area;
-        big_text(&mut buf, full, 2, 1, "8x8:8", Style::new());
-        assert_eq!(big_width("x"), 0);
-        assert_eq!(big_width(""), 0);
-        assert_eq!(row(&buf, 1), "  █▀");
+        big_text(&mut buf, full, 2, 1, "8x8:8", 3, Style::new());
+        assert_eq!(big_width("x", 3), 0);
+        assert_eq!(big_width("", 3), 0);
+        assert_eq!(row(&buf, 1), "  ┏━");
     }
 
     fn slider_style() -> SliderStyle {
-        SliderStyle { track: Style::new(), fill: Style::new(), knob: Style::new() }
+        SliderStyle { groove: Style::new(), glyph: "─", thumb: Style::new(), thumb_cells: 2 }
     }
 
     #[test]
-    fn hslider_places_the_knob_and_inverts_through_value_at() {
+    fn hslider_moves_its_thumb_by_half_cells() {
         let mut buf = Buffer::empty(Rect::new(0, 0, 11, 1));
         let full = buf.area;
-        hslider(&mut buf, full, 0.5, false, slider_style());
-        assert_eq!(row(&buf, 0), "━━━━━●─────");
-        hslider(&mut buf, full, 0.0, false, slider_style());
-        assert_eq!(row(&buf, 0), "●──────────");
-        hslider(&mut buf, full, f32::NAN, false, slider_style());
-        assert_eq!(row(&buf, 0), "●──────────");
-        hslider(&mut buf, full, 7.0, false, slider_style());
-        assert_eq!(row(&buf, 0), "━━━━━━━━━━●");
-        hslider(&mut buf, full, 0.8, true, slider_style());
-        assert_eq!(row(&buf, 0), "─────━━━●──");
-        hslider(&mut buf, full, 0.2, true, slider_style());
-        assert_eq!(row(&buf, 0), "──●━━━─────");
+        hslider(&mut buf, full, 0.5, slider_style());
+        assert_eq!(row(&buf, 0), "────▐█▌────");
+        hslider(&mut buf, full, 0.0, slider_style());
+        assert_eq!(row(&buf, 0), "██─────────");
+        hslider(&mut buf, full, f32::NAN, slider_style());
+        assert_eq!(row(&buf, 0), "██─────────");
+        hslider(&mut buf, full, 7.0, slider_style());
+        assert_eq!(row(&buf, 0), "─────────██");
+        hslider(&mut buf, full, 1.0 / 3.0, slider_style());
+        assert_eq!(row(&buf, 0), "───██──────");
+        groove(&mut buf, full, slider_style());
+        assert_eq!(row(&buf, 0), "───────────");
+        // A thumb wider than the slider fills it.
+        let mut small = Buffer::empty(Rect::new(0, 0, 1, 1));
+        let area = small.area;
+        hslider(&mut small, area, 0.5, slider_style());
+        assert_eq!(row(&small, 0), "█");
+    }
 
+    #[test]
+    fn a_click_puts_the_thumb_under_the_pointer() {
         let area = Rect::new(4, 0, 11, 1);
-        assert_eq!(hslider_value(area, 4), 0.0);
-        assert_eq!(hslider_value(area, 9), 0.5);
-        assert_eq!(hslider_value(area, 14), 1.0);
-        assert_eq!(hslider_value(area, 0), 0.0);
-        assert_eq!(hslider_value(area, 200), 1.0);
-        assert_eq!(hslider_value(Rect::new(0, 0, 1, 1), 0), 0.0);
-        assert_eq!(hslider_value(Rect::new(0, 0, 0, 0), 5), 0.0);
+        assert_eq!(hslider_value(area, 4, 2), 0.0);
+        assert_eq!(hslider_value(area, 9, 2), 0.5);
+        assert_eq!(hslider_value(area, 14, 2), 1.0);
+        assert_eq!(hslider_value(area, 0, 2), 0.0);
+        assert_eq!(hslider_value(area, 200, 2), 1.0);
+        assert_eq!(hslider_value(Rect::new(0, 0, 1, 1), 0, 2), 0.0);
+        assert_eq!(hslider_value(Rect::new(0, 0, 0, 0), 5, 2), 0.0);
+        for thumb in [1, 2, 4] {
+            let style = SliderStyle { thumb_cells: thumb, ..slider_style() };
+            for x in 0..11 {
+                let mut buf = Buffer::empty(Rect::new(0, 0, 11, 1));
+                let full = buf.area;
+                hslider(&mut buf, full, hslider_value(full, x, thumb), style);
+                assert_ne!(buf[(x, 0)].symbol(), "─", "thumb of {thumb} after a click at {x}: {}", row(&buf, 0));
+            }
+        }
     }
 
     #[test]
     fn sliders_ignore_empty_and_off_screen_areas() {
         let mut buf = Buffer::empty(Rect::new(0, 0, 3, 3));
-        hslider(&mut buf, Rect::new(0, 0, 0, 1), 0.5, false, slider_style());
-        hslider(&mut buf, Rect::new(10, 10, 5, 1), 0.5, false, slider_style());
-        vslider(&mut buf, Rect::new(0, 0, 1, 0), 0.5, slider_style());
-        vslider(&mut buf, Rect::new(2, 1, 9, 9), 0.5, slider_style());
+        hslider(&mut buf, Rect::new(0, 0, 0, 1), 0.5, slider_style());
+        hslider(&mut buf, Rect::new(10, 10, 5, 1), 0.5, slider_style());
+        groove(&mut buf, Rect::new(2, 1, 9, 9), slider_style());
         fill(&mut buf, Rect::new(1, 1, 50, 50), Style::new());
     }
 
     #[test]
-    fn vslider_places_the_knob_and_inverts_through_value_at() {
-        let mut buf = Buffer::empty(Rect::new(0, 0, 1, 5));
-        let full = buf.area;
-        let column = |buf: &Buffer| (0..5).map(|y| buf[(0, y)].symbol().to_string()).collect::<String>();
-        vslider(&mut buf, full, 1.0, slider_style());
-        assert_eq!(column(&buf), "■┃┃││");
-        vslider(&mut buf, full, 0.0, slider_style());
-        assert_eq!(column(&buf), "││■││");
-        vslider(&mut buf, full, -1.0, slider_style());
-        assert_eq!(column(&buf), "││┃┃■");
+    fn vslider_value_runs_from_the_top_row_to_the_bottom_row() {
         let area = Rect::new(0, 2, 1, 5);
         assert_eq!(vslider_value(area, 2), 1.0);
         assert_eq!(vslider_value(area, 4), 0.0);
@@ -542,19 +670,68 @@ mod tests {
     }
 
     #[test]
-    fn bar_count_fits_bars_with_gaps() {
-        assert_eq!(bar_count(0, 2), 0);
-        assert_eq!(bar_count(1, 2), 1);
-        assert_eq!(bar_count(2, 2), 1);
-        assert_eq!(bar_count(5, 2), 2);
-        assert_eq!(bar_count(8, 2), 3);
-        assert_eq!(bar_count(10, 1), 5);
-        assert_eq!(bar_count(10, 0), 0);
+    fn tiles_are_padded_labels_and_lamps_differ_in_shape() {
+        let theme = crate::ui::theme::by_name("classic");
+        let mut buf = Buffer::empty(Rect::new(0, 0, 12, 1));
+        let full = buf.area;
+        assert_eq!(tile(&mut buf, full, 0, 0, "▶", theme.tile(false)), tile_width("▶"));
+        assert_eq!(led_tile(&mut buf, full, (3, 0), "EQ", true, false, &theme), led_tile_width("EQ"));
+        assert_eq!(led_tile(&mut buf, full, (8, 0), "PL", false, false, &theme), 4, "clipped at the edge");
+        assert_eq!(row(&buf, 0), " ▶ ■ EQ □ PL");
+        assert_eq!(buf[(1, 0)].bg, theme.button);
+        assert_eq!(buf[(3, 0)].fg, theme.led_on);
+        assert_eq!(buf[(8, 0)].fg, theme.led_off);
+        assert_eq!(buf[(3, 0)].bg, theme.well);
     }
 
     #[test]
-    fn spectrum_draws_levels_and_peaks() {
-        let mut buf = Buffer::empty(Rect::new(0, 0, 7, 2));
+    fn window_draws_a_title_bar_with_rails_and_a_thin_border() {
+        let theme = crate::ui::theme::by_name("classic");
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 4));
+        let full = buf.area;
+        assert_eq!(window(&mut buf, full, "TITLE", true, &theme), Rect::new(1, 1, 18, 2));
+        assert_eq!(row(&buf, 0), "╒═════ TITLE ══════╕");
+        assert_eq!(row(&buf, 1), "│                  │");
+        assert_eq!(row(&buf, 3), "└──────────────────┘");
+        assert_eq!(buf[(1, 0)].fg, theme.rail);
+        assert_eq!(buf[(0, 1)].fg, theme.rail);
+        assert_eq!(buf[(8, 0)].fg, theme.caption);
+        window(&mut buf, full, "TITLE", false, &theme);
+        assert_eq!(buf[(1, 0)].fg, theme.rail_dim);
+        assert_eq!(buf[(0, 1)].fg, theme.border);
+        // A caption that does not fit is cut, and tiny areas draw nothing.
+        let mut small = Buffer::empty(Rect::new(0, 0, 9, 2));
+        let area = small.area;
+        window(&mut small, area, "A LONG CAPTION", true, &theme);
+        assert_eq!(row(&small, 0), "╒═ A L ═╕");
+        assert_eq!(window(&mut small, Rect::new(0, 0, 1, 1), "X", true, &theme), Rect::default());
+        assert_eq!(window(&mut small, Rect::new(30, 30, 5, 5), "X", true, &theme), Rect::default());
+    }
+
+    #[test]
+    fn bar_count_fits_bars_with_gaps() {
+        assert_eq!(bar_count(0, 2, 1), 0);
+        assert_eq!(bar_count(1, 2, 1), 1);
+        assert_eq!(bar_count(2, 2, 1), 1);
+        assert_eq!(bar_count(5, 2, 1), 2);
+        assert_eq!(bar_count(8, 2, 1), 3);
+        assert_eq!(bar_count(10, 1, 1), 5);
+        assert_eq!(bar_count(37, 1, 1), 19);
+        assert_eq!(bar_count(10, 1, 0), 10);
+        assert_eq!(bar_count(10, 0, 1), 0);
+    }
+
+    fn spectrum_style(coloring: VisStyle) -> SpectrumStyle {
+        SpectrumStyle { bar_width: 1, gap: 1, coloring, peaks: Some(Color::White), bg: Color::Black }
+    }
+
+    fn two_tone(height: f32) -> Color {
+        if height < 0.5 { Color::Green } else { Color::Red }
+    }
+
+    #[test]
+    fn spectrum_draws_levels_in_color_bands_with_peak_caps() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 9, 2));
         let full = buf.area;
         let bars = [
             Bar { level: 1.0, peak: 1.0 },
@@ -563,11 +740,43 @@ mod tests {
             Bar { level: f32::NAN, peak: f32::INFINITY },
             Bar { level: 0.5, peak: 0.5 },
         ];
-        spectrum(&mut buf, full, &bars, 1, Some(Color::White), Color::Black, |_| Color::Green);
-        assert_eq!(row(&buf, 0), "█ ▔    ");
-        assert_eq!(row(&buf, 1), "█ ▄    ");
-        assert_eq!(buf[(0, 0)].fg, Color::Green);
+        spectrum(&mut buf, full, &bars, spectrum_style(VisStyle::Normal), two_tone);
+        assert_eq!(row(&buf, 0), "▄ ━      ");
+        assert_eq!(row(&buf, 1), "▄ ▄     ▄");
+        // A full cell shows two bands: the lower in the glyph, the upper behind it.
+        assert_eq!((buf[(0, 0)].fg, buf[(0, 0)].bg), (Color::Red, Color::Red));
+        assert_eq!((buf[(0, 1)].fg, buf[(0, 1)].bg), (Color::Green, Color::Green));
+        assert_eq!((buf[(2, 1)].fg, buf[(2, 1)].bg), (Color::Green, Color::Black));
         assert_eq!(buf[(2, 0)].fg, Color::White);
+        assert_eq!(buf[(1, 1)].symbol(), " ", "the gap between bars stays empty");
+    }
+
+    #[test]
+    fn spectrum_colorings_follow_the_tip_or_the_height_of_a_bar() {
+        let bars = [Bar { level: 0.5, peak: 0.5 }];
+        let bottom = |coloring| {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 1, 2));
+            let full = buf.area;
+            spectrum(&mut buf, full, &bars, spectrum_style(coloring), two_tone);
+            buf[(0, 1)].fg
+        };
+        assert_eq!(bottom(VisStyle::Normal), Color::Green);
+        assert_eq!(bottom(VisStyle::Fire), Color::Red);
+        assert_eq!(bottom(VisStyle::Line), Color::Red);
+    }
+
+    #[test]
+    fn peak_caps_take_three_heights_within_a_cell() {
+        let cap = |peak: f32| {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 1, 1));
+            let full = buf.area;
+            spectrum(&mut buf, full, &[Bar { level: 0.0, peak }], spectrum_style(VisStyle::Normal), two_tone);
+            buf[(0, 0)].symbol().to_string()
+        };
+        assert_eq!(cap(0.125), "▁");
+        assert_eq!(cap(0.5), "━");
+        assert_eq!(cap(1.0), "▔");
+        assert_eq!(cap(0.0), " ");
     }
 
     #[test]
@@ -575,23 +784,45 @@ mod tests {
         let mut buf = Buffer::empty(Rect::new(0, 0, 4, 2));
         let full = buf.area;
         let bars = vec![Bar { level: 0.5, peak: 0.9 }; 300];
-        spectrum(&mut buf, full, &bars, 3, None, Color::Black, |_| Color::Green);
-        spectrum(&mut buf, full, &bars, 0, None, Color::Black, |_| Color::Green);
-        spectrum(&mut buf, Rect::new(0, 0, 0, 0), &bars, 1, None, Color::Black, |_| Color::Green);
-        spectrum(&mut buf, Rect::new(3, 1, 40, 40), &[], 1, None, Color::Black, |_| Color::Green);
+        let wide = SpectrumStyle { bar_width: 3, ..spectrum_style(VisStyle::Fire) };
+        let none = SpectrumStyle { bar_width: 0, peaks: None, ..spectrum_style(VisStyle::Line) };
+        spectrum(&mut buf, full, &bars, wide, two_tone);
+        spectrum(&mut buf, full, &bars, none, two_tone);
+        spectrum(&mut buf, Rect::new(0, 0, 0, 0), &bars, wide, two_tone);
+        spectrum(&mut buf, Rect::new(3, 1, 40, 40), &[], wide, two_tone);
     }
 
     #[test]
     fn scope_draws_a_flat_line_for_silence_and_survives_bad_samples() {
+        let colors = [Color::White, Color::Gray];
         let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
         let full = buf.area;
-        scope(&mut buf, full, &[0.0; 8], Color::Green, Color::Black);
+        scope(&mut buf, full, &[0.0; 8], ScopeStyle::Lines, colors, Color::Black);
         assert!(row(&buf, 0).chars().all(|c| ('\u{2801}'..='\u{28ff}').contains(&c)));
-        scope(&mut buf, full, &[f32::NAN, 9.0, -9.0, f32::INFINITY], Color::Green, Color::Black);
-        scope(&mut buf, full, &[], Color::Green, Color::Black);
+        scope(&mut buf, full, &[f32::NAN, 9.0, -9.0, f32::INFINITY], ScopeStyle::Lines, colors, Color::Black);
+        scope(&mut buf, full, &[], ScopeStyle::Solid, colors, Color::Black);
         assert_eq!(row(&buf, 0), "\u{2800}".repeat(4));
-        scope(&mut buf, Rect::new(0, 0, 0, 0), &[0.0], Color::Green, Color::Black);
-        scope(&mut buf, full, &[1.0; 500], Color::Green, Color::Black);
+        scope(&mut buf, Rect::new(0, 0, 0, 0), &[0.0], ScopeStyle::Dots, colors, Color::Black);
+        scope(&mut buf, full, &[1.0; 500], ScopeStyle::Dots, colors, Color::Black);
+    }
+
+    #[test]
+    fn scope_styles_draw_dots_or_fill_to_the_center_line() {
+        let colors = [Color::White, Color::Gray];
+        let column = |style| {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 1, 4));
+            let full = buf.area;
+            scope(&mut buf, full, &[1.0, 1.0], style, colors, Color::Black);
+            (0..4).map(|y| buf[(0, y)].symbol().to_string()).collect::<String>()
+        };
+        assert_eq!(column(ScopeStyle::Dots), "\u{2809}\u{2800}\u{2800}\u{2800}");
+        assert_eq!(column(ScopeStyle::Solid), "\u{28ff}\u{28ff}\u{2800}\u{2800}");
+        // The trace is brightest at the center line.
+        let mut buf = Buffer::empty(Rect::new(0, 0, 1, 4));
+        let full = buf.area;
+        scope(&mut buf, full, &[0.0, 0.0], ScopeStyle::Lines, colors, Color::Black);
+        assert_eq!(buf[(0, 1)].fg, Color::White);
+        assert_eq!(buf[(0, 0)].fg, Color::Gray);
     }
 
     #[test]
