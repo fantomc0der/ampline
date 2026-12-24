@@ -121,7 +121,8 @@ impl Engine {
 
     /// Sends a command. Commands that change what is heard (load, stop, seek) silence
     /// the audio queued so far at once, before the engine thread gets to them.
-    pub fn send(&self, command: Command) {
+    /// Returns the epoch the command runs under, for [`Shared::acked`].
+    pub fn send(&self, command: Command) -> u32 {
         let epoch = match command {
             Command::Load { .. } | Command::Stop | Command::Seek(_) => {
                 self.shared.epoch.fetch_add(1, Ordering::AcqRel).wrapping_add(1)
@@ -134,6 +135,7 @@ impl Engine {
             _ => {}
         }
         let _ = self.commands.send(Message { command, epoch });
+        epoch
     }
 
     /// Volume, balance, pause state and position.
@@ -299,6 +301,12 @@ impl Worker {
     }
 
     fn handle(&mut self, message: Message) {
+        let epoch = message.epoch;
+        self.dispatch(message);
+        self.shared.acked_epoch.store(epoch, Ordering::Release);
+    }
+
+    fn dispatch(&mut self, message: Message) {
         match message.command {
             Command::Load { id, location, start, paused } => {
                 self.epoch = message.epoch;

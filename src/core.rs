@@ -165,6 +165,9 @@ pub struct Shared {
     pub audible_track: AtomicU64,
     /// Bumped on every seek, stop or load. Blocks tagged with an older epoch are dropped.
     pub epoch: AtomicU32,
+    /// The newest epoch the engine thread has acted on. Until it catches up with
+    /// `epoch`, `position_frames` still describes the audio from before the command.
+    pub acked_epoch: AtomicU32,
     pub paused: AtomicBool,
     /// Count of output underruns since start.
     pub underruns: AtomicU32,
@@ -179,6 +182,7 @@ impl Default for Shared {
             device_rate: AtomicU32::new(0),
             audible_track: AtomicU64::new(0),
             epoch: AtomicU32::new(0),
+            acked_epoch: AtomicU32::new(0),
             paused: AtomicBool::new(false),
             underruns: AtomicU32::new(0),
         }
@@ -204,6 +208,11 @@ impl Shared {
     pub fn set_balance(&self, balance: f32) {
         let b = if balance.is_finite() { balance.clamp(-1.0, 1.0) } else { 0.0 };
         self.balance.store(b.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Whether the engine thread has acted on the command that was given this epoch.
+    pub fn acked(&self, epoch: u32) -> bool {
+        self.acked_epoch.load(Ordering::Acquire).wrapping_sub(epoch) as i32 >= 0
     }
 
     /// Position within the audible track, or zero when the device rate is unknown.
