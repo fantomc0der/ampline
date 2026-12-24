@@ -227,9 +227,7 @@ pub fn render(buf: &mut Buffer, area: Rect, view: &MainView, theme: &Theme, hits
     widgets::window(buf, area, "AMPLINE", view.focused, theme);
     hits.push(area, Target::Pane(Pane::Main));
     hits.push(Rect { height: 1, ..area }, Target::TitleBar(Pane::Main));
-    if area.width >= 24 {
-        let mark = Rect::new(area.right() - 5, area.y, 3, 1);
-        widgets::put(buf, area, mark.x, mark.y, " ▴ ", theme.rails(view.focused));
+    if let Some(mark) = widgets::title_mark(buf, area, "▴", view.focused, theme) {
         hits.push(mark, Target::Shade);
     }
 

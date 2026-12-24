@@ -346,6 +346,18 @@ pub fn window(buf: &mut Buffer, area: Rect, caption: &str, focused: bool, theme:
     Rect::new(area.x + 1, area.y + 1, area.width - 2, area.height - 2)
 }
 
+/// Draws a mark on the right of a title bar drawn by [`window`], and returns its area
+/// for the mouse. Narrow windows have no marks.
+pub fn title_mark(buf: &mut Buffer, area: Rect, symbol: &str, focused: bool, theme: &Theme) -> Option<Rect> {
+    let area = area.intersection(buf.area);
+    if area.width < 24 || area.height == 0 {
+        return None;
+    }
+    let mark = Rect::new(area.right() - 5, area.y, 3, 1);
+    put(buf, area, mark.x, mark.y, &format!(" {symbol} "), theme.rails(focused));
+    Some(mark)
+}
+
 const EIGHTHS: [&str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
 
 /// How many bars of `bar_width` cells, `gap` cells apart, fit in `width` cells.

@@ -15,6 +15,8 @@ pub enum Target {
     Shade,
     /// The mark that hides a pane.
     Close(Pane),
+    /// A mark on the equalizer's scale; clicking sets every band to this many dB.
+    EqScale(i8),
     /// The letter that opens the main menu.
     MainMenu,
     /// The letter that opens the file info.

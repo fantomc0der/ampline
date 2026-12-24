@@ -164,6 +164,8 @@ pub enum Action {
     EqSetBand(usize, f32),
     EqPreampBy(f32),
     EqSetPreamp(f32),
+    /// Set every band, but not the preamp, to a gain in dB.
+    EqSetAll(f32),
     /// Set every band and the preamp to 0 dB.
     EqFlat,
     ApplyPreset(Preset),

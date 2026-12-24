@@ -762,6 +762,7 @@ impl App {
             Target::EqEnabled => Action::ToggleEq,
             Target::EqAuto => Action::ToggleEqAuto,
             Target::EqPresets => Action::OpenDialog(DialogKind::Presets),
+            Target::EqScale(db) => Action::EqSetAll(f32::from(db)),
             Target::PlaylistButton(index) => playlist_pane::buttons().into_iter().nth(index)?.1,
             Target::PlaylistRow(row) => {
                 if double {
@@ -1180,6 +1181,10 @@ impl App {
             Action::EqSetBand(band, db) => self.set_band(band, |_| db, now),
             Action::EqPreampBy(db) => self.set_preamp(|old| old + db, now),
             Action::EqSetPreamp(db) => self.set_preamp(|_| db, now),
+            Action::EqSetAll(db) => {
+                self.eq_changed(|eq| eq.bands_db = [db; EQ_BANDS]);
+                self.say(format!("EQ: all bands {}", db_text(db)), now);
+            }
             Action::EqFlat => {
                 self.eq_changed(|eq| {
                     eq.preamp_db = 0.0;
@@ -1777,6 +1782,14 @@ mod tests {
         assert!(!eq(&rig).enabled);
         rig.click_on(Target::EqAuto);
         assert!(!eq(&rig).auto);
+        // The marks of the scale set every band at once and leave the preamp alone.
+        let preamp = eq(&rig).preamp_db;
+        rig.click_on(Target::EqScale(-12));
+        assert_eq!(eq(&rig).bands_db, [-12.0; EQ_BANDS]);
+        assert_eq!(rig.app.status(), Some("EQ: all bands -12.0 dB"));
+        rig.click_on(Target::EqScale(0));
+        assert_eq!(eq(&rig).bands_db, [0.0; EQ_BANDS]);
+        assert_eq!(eq(&rig).preamp_db, preamp);
         rig.click_on(Target::EqPresets);
         assert_eq!(rig.app.dialog(), Some(DialogKind::Presets));
     }

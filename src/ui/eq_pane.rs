@@ -1,10 +1,9 @@
-//! The equalizer pane: the on, auto and presets controls, the preamp slider and one
-//! vertical slider per band.
+//! The equalizer pane: the on, auto and presets controls with a small graph of the
+//! curve between them, the preamp slider and one vertical slider per band.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
-use ratatui::widgets::{Block, Widget};
 
 use super::hit::{HitMap, Target};
 use super::layout::Pane;
@@ -30,6 +29,8 @@ const SLIDERS: usize = EQ_BANDS + 1;
 const SNAP_DB: f32 = 0.75;
 
 const BAND_LABELS: [&str; EQ_BANDS] = ["60", "170", "310", "600", "1k", "3k", "6k", "12k", "14k", "16k"];
+/// Cells of the graph of the curve, its padding included.
+const GRAPH_WIDTH: u16 = 22;
 const KNOBS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
 
 /// Where each part of the equalizer pane goes inside its border. Parts that do not fit
@@ -148,18 +149,16 @@ pub fn render(buf: &mut Buffer, area: Rect, view: &EqView, theme: &Theme, hits: 
     if area.width < 2 || area.height < 2 {
         return;
     }
-    widgets::fill(buf, area, theme.base());
-    Block::bordered()
-        .title(" equalizer ")
-        .border_style(theme.border(view.focused))
-        .title_style(theme.border(view.focused))
-        .style(theme.base())
-        .render(area, buf);
+    widgets::window(buf, area, "EQUALIZER", view.focused, theme);
     hits.push(area, Target::Pane(Pane::Equalizer));
+    hits.push(Rect { height: 1, ..area }, Target::TitleBar(Pane::Equalizer));
+    if let Some(mark) = widgets::title_mark(buf, area, "×", view.focused, theme) {
+        hits.push(mark, Target::Close(Pane::Equalizer));
+    }
 
     let g = Geometry::new(area);
     render_toggles(buf, g.toggles, view, theme, hits);
-    render_scale(buf, g.scale, theme);
+    render_scale(buf, g.scale, theme, hits);
 
     let slots = || std::iter::once(g.preamp).chain(g.bands);
     let gains: [f32; SLIDERS] =
@@ -185,19 +184,25 @@ pub fn render(buf: &mut Buffer, area: Rect, view: &EqView, theme: &Theme, hits: 
 }
 
 fn render_toggles(buf: &mut Buffer, area: Rect, view: &EqView, theme: &Theme, hits: &mut HitMap) {
-    let controls = [
-        ("ON", theme.toggle(view.eq.enabled), Target::EqEnabled),
-        ("AUTO", theme.toggle(view.eq.auto), Target::EqAuto),
-        ("PRESETS", theme.base(), Target::EqPresets),
-    ];
+    if area.width == 0 {
+        return;
+    }
     let mut x = area.x;
-    for (label, style, target) in controls {
-        let used = widgets::put(buf, area, x, area.y, label, style);
+    for (label, on, target) in [("ON", view.eq.enabled, Target::EqEnabled), ("AUTO", view.eq.auto, Target::EqAuto)] {
+        let used = widgets::led_tile(buf, area, (x, area.y), label, on, false, theme);
         hits.push(Rect::new(x, area.y, used, 1), target);
         x = x.saturating_add(used + 1);
     }
+    x = x.saturating_add(1);
+    let presets = widgets::tile_width("PRESETS");
+    if area.right().saturating_sub(x) >= GRAPH_WIDTH + 2 + presets {
+        render_graph(buf, Rect::new(x, area.y, GRAPH_WIDTH, 1), view.eq, theme);
+        x += GRAPH_WIDTH + 2;
+    }
+    let used = widgets::tile(buf, area, x, area.y, "PRESETS", theme.tile(false));
+    hits.push(Rect::new(x, area.y, used, 1), Target::EqPresets);
+    x = x.saturating_add(used + 2);
     if let Some(name) = view.preset {
-        x = x.saturating_add(1);
         let room = area.right().saturating_sub(x);
         if room >= 4 {
             let name = widgets::fit_ellipsis(name, usize::from(room));
@@ -206,41 +211,72 @@ fn render_toggles(buf: &mut Buffer, area: Rect, view: &EqView, theme: &Theme, hi
     }
 }
 
-fn render_scale(buf: &mut Buffer, area: Rect, theme: &Theme) {
+/// Draws the curve of the bands as a line of braille dots, four dot rows high, in a
+/// small display. Each cell takes the color of the gain it shows.
+fn render_graph(buf: &mut Buffer, area: Rect, eq: &EqSettings, theme: &Theme) {
+    let area = area.intersection(buf.area);
+    widgets::fill(buf, area, theme.on_well(theme.dim));
+    let cells = area.width.saturating_sub(2);
+    if cells == 0 || area.height == 0 {
+        return;
+    }
+    let points = usize::from(cells) * 2;
+    // The gain between 0 and 1 at each point, straight between neighboring bands.
+    let level = |point: usize| {
+        let position = point as f32 / (points - 1) as f32 * (EQ_BANDS - 1) as f32;
+        let below = (position as usize).min(EQ_BANDS - 1);
+        let above = (below + 1).min(EQ_BANDS - 1);
+        let db = gain(eq.bands_db[below]) + (gain(eq.bands_db[above]) - gain(eq.bands_db[below])) * (position - below as f32);
+        (db + EQ_MAX_DB) / (2.0 * EQ_MAX_DB)
+    };
+    for cell in 0..usize::from(cells) {
+        let (left, right) = (level(cell * 2), level(cell * 2 + 1));
+        let dot = |value: f32| 3 - (value * 3.0).round() as usize;
+        let bits = [0x01u32, 0x02, 0x04, 0x40][dot(left)] | [0x08u32, 0x10, 0x20, 0x80][dot(right)];
+        let color = if eq.enabled { theme.ramp((left + right) / 2.0) } else { theme.dim };
+        buf[(area.x + 1 + cell as u16, area.y)]
+            .set_char(char::from_u32(0x2800 + bits).unwrap_or(' '))
+            .set_style(theme.on_well(color));
+    }
+}
+
+fn render_scale(buf: &mut Buffer, area: Rect, theme: &Theme, hits: &mut HitMap) {
     if area.width == 0 || area.height == 0 {
         return;
     }
     let last = area.height - 1;
-    let mut marks = vec![(0, "+12")];
+    let mut marks = vec![(0, "+12", 12)];
     if last > 0 {
-        marks.push((last, "-12"));
+        marks.push((last, "-12", -12));
     }
     if last >= 2 && last.is_multiple_of(2) {
-        marks.push((last / 2, "  0"));
+        marks.push((last / 2, "  0", 0));
     }
-    for (row, mark) in marks {
+    for (row, mark, db) in marks {
         widgets::put(buf, area, area.x, area.y + row, mark, theme.dim());
+        hits.push(Rect::new(area.x, area.y + row, area.width, 1), Target::EqScale(db));
     }
 }
 
-/// Draws one slider in the middle column of its slot. The knob is a block whose top edge
-/// marks the gain in eighths of a row.
+/// Draws one slider in the middle column of its slot. The whole groove takes the color
+/// of the gain. The thumb is a block whose top edge marks the gain in eighths of a row.
 fn render_slider(buf: &mut Buffer, slot: Rect, db: f32, enabled: bool, theme: &Theme) {
     let x = column(slot);
     let steps = slot.height * 8 - 1;
-    let level = ((db + EQ_MAX_DB) / (2.0 * EQ_MAX_DB) * f32::from(steps)).round() as u16;
+    let value = (db + EQ_MAX_DB) / (2.0 * EQ_MAX_DB);
+    let level = (value * f32::from(steps)).round() as u16;
     let knob = slot.height - 1 - level / 8;
-    let center = (slot.height - 1) / 2;
     let style = |color| Style::new().fg(if enabled { color } else { theme.dim }).bg(theme.bg);
     for row in 0..slot.height {
-        let (symbol, st) = if row == knob {
-            (KNOBS[usize::from(level % 8)], style(theme.knob))
-        } else if (row >= center && row < knob) || (row <= center && row > knob) {
-            ("┃", style(theme.rail))
+        if row == knob {
+            let symbol = KNOBS[usize::from(level % 8)];
+            let wide = slot.width >= 3 && x > slot.x;
+            for cx in if wide { x - 1..=x + 1 } else { x..=x } {
+                widgets::put(buf, slot, cx, slot.y + row, symbol, style(theme.knob));
+            }
         } else {
-            ("│", Style::new().fg(theme.track).bg(theme.bg))
-        };
-        widgets::put(buf, slot, x, slot.y + row, symbol, st);
+            widgets::put(buf, slot, x, slot.y + row, "┃", style(theme.ramp(value)));
+        }
     }
 }
 
@@ -329,8 +365,8 @@ mod tests {
         let eq = settings();
         let (buf, _) = draw(80, 10, &view(&eq));
         let text = lines(&buf);
-        assert!(text[0].starts_with("┌ equalizer ─"), "{}", text[0]);
-        assert!(text[1].starts_with("│ON AUTO PRESETS  Rock "), "{}", text[1]);
+        assert_eq!(text[0], format!("╒{} EQUALIZER {} × ═╕", "═".repeat(33), "═".repeat(30)));
+        assert_eq!(text[1].trim_end_matches([' ', '│']), "│■ ON  □ AUTO    ⠉⠒⠢⠤⣀⠤⠔⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒    PRESETS   Rock");
         assert!(text[2].starts_with("│+12 "), "{}", text[2]);
         assert!(text[4].starts_with("│  0 "), "{}", text[4]);
         assert!(text[6].starts_with("│-12 "), "{}", text[6]);
@@ -339,9 +375,43 @@ mod tests {
         assert_eq!(words(&text[8]), ["PRE", "60", "170", "310", "600", "1k", "3k", "6k", "12k", "14k", "16k"]);
 
         let g = Geometry::new(buf.area);
-        assert_eq!(slider_column(&buf, g.bands[0]), ["█", "┃", "┃", "│", "│"]);
-        assert_eq!(slider_column(&buf, g.bands[1]), ["│", "│", "▅", "│", "│"]);
-        assert_eq!(slider_column(&buf, g.bands[2]), ["│", "│", "┃", "┃", "▁"]);
+        assert_eq!(slider_column(&buf, g.bands[0]), ["█", "┃", "┃", "┃", "┃"]);
+        assert_eq!(slider_column(&buf, g.bands[1]), ["┃", "┃", "▅", "┃", "┃"]);
+        assert_eq!(slider_column(&buf, g.bands[2]), ["┃", "┃", "┃", "┃", "▁"]);
+        // The thumb is three cells wide; the groove is one.
+        let (x, y) = (column(g.bands[1]), g.bands[1].y);
+        assert_eq!([buf[(x - 1, y + 2)].symbol(), buf[(x + 1, y + 2)].symbol()], ["▅", "▅"]);
+        assert_eq!([buf[(x - 1, y + 1)].symbol(), buf[(x + 1, y + 1)].symbol()], [" ", " "]);
+    }
+
+    #[test]
+    fn the_graph_follows_the_curve_and_gives_way_in_a_narrow_pane() {
+        let theme = theme::by_name("classic");
+        let mut eq = settings();
+        eq.bands_db = [12.0, 12.0, 12.0, 12.0, 12.0, -12.0, -12.0, -12.0, -12.0, -12.0];
+        let (buf, _) = draw(80, 10, &view(&eq));
+        let text = lines(&buf);
+        let graph: String = text[1].chars().skip(17).take(20).collect();
+        assert_eq!(graph, "⠉⠉⠉⠉⠉⠉⠉⠉⠉⠑⢄⣀⣀⣀⣀⣀⣀⣀⣀⣀");
+        assert_eq!(buf[(17, 1)].fg, theme.ramp(1.0));
+        assert_eq!(buf[(36, 1)].fg, theme.ramp(0.0));
+        assert_eq!(buf[(16, 1)].bg, theme.well);
+        eq.enabled = false;
+        let (buf, _) = draw(80, 10, &view(&eq));
+        assert_eq!(buf[(17, 1)].fg, theme.dim);
+        let (buf, _) = draw(44, 10, &view(&eq));
+        assert!(lines(&buf)[1].starts_with("│□ ON  □ AUTO    PRESETS   Rock"), "{}", lines(&buf)[1]);
+    }
+
+    #[test]
+    fn the_scale_marks_set_every_band() {
+        let eq = settings();
+        let (_, hits) = draw(80, 10, &view(&eq));
+        let at = |x, y| hits.at(x, y).map(|h| h.0);
+        assert_eq!(at(1, 2), Some(Target::EqScale(12)));
+        assert_eq!(at(3, 4), Some(Target::EqScale(0)));
+        assert_eq!(at(2, 6), Some(Target::EqScale(-12)));
+        assert_eq!(at(2, 3), Some(Target::Pane(Pane::Equalizer)));
     }
 
     #[test]
@@ -364,8 +434,12 @@ mod tests {
         let (buf, hits) = draw(80, 10, &view(&eq));
         let at = |x, y| hits.at(x, y).map(|h| h.0);
         assert_eq!(at(1, 1), Some(Target::EqEnabled));
-        assert_eq!(at(4, 1), Some(Target::EqAuto));
-        assert_eq!(at(9, 1), Some(Target::EqPresets));
+        assert_eq!(at(5, 1), Some(Target::EqEnabled));
+        assert_eq!(at(7, 1), Some(Target::EqAuto));
+        assert_eq!(at(40, 1), Some(Target::EqPresets));
+        assert_eq!(at(20, 1), Some(Target::Pane(Pane::Equalizer)), "the graph is not a control");
+        assert_eq!(at(10, 0), Some(Target::TitleBar(Pane::Equalizer)));
+        assert_eq!(at(76, 0), Some(Target::Close(Pane::Equalizer)));
         let g = Geometry::new(buf.area);
         let sliders = std::iter::once((Target::EqPreamp, g.preamp))
             .chain(g.bands.iter().enumerate().map(|(i, r)| (Target::EqBand(i), *r)));
@@ -408,7 +482,7 @@ mod tests {
     fn clicks_off_the_controls_reach_only_the_pane() {
         let eq = settings();
         let (_, hits) = draw(80, 10, &view(&eq));
-        for (x, y) in [(0, 0), (40, 1), (2, 4), (20, 8), (79, 9)] {
+        for (x, y) in [(0, 1), (60, 1), (2, 3), (20, 8), (79, 9)] {
             assert_eq!(hits.at(x, y).map(|h| h.0), Some(Target::Pane(Pane::Equalizer)), "{x},{y}");
         }
         assert_eq!(hits.at(80, 0), None);
@@ -421,18 +495,21 @@ mod tests {
         let theme = theme::by_name("classic");
         let mut eq = settings();
         let (buf, _) = draw(80, 10, &view(&eq));
-        assert_eq!(buf[(1, 1)].fg, theme.accent);
-        assert_eq!(buf[(4, 1)].fg, theme.dim);
-        let slot = Geometry::new(buf.area).bands[0];
+        assert_eq!((buf[(1, 1)].symbol(), buf[(1, 1)].fg), ("■", theme.led_on));
+        assert_eq!((buf[(7, 1)].symbol(), buf[(7, 1)].fg), ("□", theme.led_off));
+        let g = Geometry::new(buf.area);
+        let slot = g.bands[0];
         assert_eq!(buf[(column(slot), slot.y)].fg, theme.knob);
-        assert_eq!(buf[(column(slot), slot.y + 1)].fg, theme.rail);
-        assert_eq!(buf[(column(slot), slot.y + 4)].fg, theme.track);
+        // The whole groove takes the color of the gain: +12, 0 and -12 dB here.
+        assert_eq!(buf[(column(slot), slot.y + 4)].fg, theme.ramp(1.0));
+        assert_eq!(buf[(column(g.bands[1]), slot.y)].fg, theme.ramp(0.5));
+        assert_eq!(buf[(column(g.bands[2]), slot.y)].fg, theme.ramp(0.0));
 
         eq.enabled = false;
         eq.auto = true;
         let (buf, _) = draw(80, 10, &view(&eq));
-        assert_eq!(buf[(1, 1)].fg, theme.dim);
-        assert_eq!(buf[(4, 1)].fg, theme.accent);
+        assert_eq!(buf[(1, 1)].fg, theme.led_off);
+        assert_eq!(buf[(7, 1)].fg, theme.led_on);
         assert_eq!(buf[(column(slot), slot.y)].fg, theme.dim);
         assert_eq!(buf[(column(slot), slot.y + 1)].fg, theme.dim);
     }
