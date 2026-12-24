@@ -1,6 +1,7 @@
 //! Terminal user interface.
 
 pub mod action;
+pub mod app;
 pub mod dialogs;
 pub mod eq_pane;
 pub mod hit;

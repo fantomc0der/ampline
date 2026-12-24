@@ -12,10 +12,13 @@ fn main() -> ExitCode {
             println!("ampline {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        Ok(Parsed::Run(_args)) => {
-            eprintln!("ampline: the player interface is not built yet");
-            ExitCode::FAILURE
-        }
+        Ok(Parsed::Run(args)) => match ampline::ui::app::run(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("ampline: {error:#}");
+                ExitCode::FAILURE
+            }
+        },
         Err(error) => {
             eprintln!("ampline: {error}");
             eprintln!("Try 'ampline --help'.");

@@ -135,7 +135,14 @@ impl Player {
         self.notices.pop_front()
     }
 
-    fn notice(&mut self, text: impl Into<String>) {
+    /// Row of the entry being heard, unless it was removed from the playlist.
+    pub fn playing_index(&self) -> Option<usize> {
+        let now = self.now.as_ref().filter(|_| !self.detached)?;
+        self.playlist.index_of(now.entry)
+    }
+
+    /// Queues a message for the status line.
+    pub fn notice(&mut self, text: impl Into<String>) {
         if self.notices.len() < 32 {
             self.notices.push_back(text.into());
         }
@@ -640,6 +647,9 @@ impl Player {
             self.failures = 0;
             self.start(0, false);
         } else {
+            if self.playlist.current().is_none() && self.state == PlayState::Stopped && count > 0 {
+                self.playlist.set_current(Some(0));
+            }
             self.playlist_changed();
         }
         count
@@ -1133,8 +1143,7 @@ mod tests {
     fn next_and_previous_while_stopped_only_select() {
         let mut rig = rig(3);
         let p = &mut rig.player;
-        p.next();
-        assert_eq!(current(p), Some(0));
+        assert_eq!(current(p), Some(0), "the first entry added is current");
         p.next();
         assert_eq!(current(p), Some(1));
         assert_eq!(p.state(), PlayState::Stopped);
