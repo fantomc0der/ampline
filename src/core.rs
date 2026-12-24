@@ -227,6 +227,14 @@ impl Shared {
 }
 
 /// File extensions (lower case, without the dot) the decoder can play.
+#[cfg(not(feature = "opus"))]
+pub const AUDIO_EXTENSIONS: &[&str] = &[
+    "mp3", "mp2", "mp1", "flac", "ogg", "oga", "wav", "wave", "aif", "aiff", "m4a", "m4b", "mp4",
+    "aac",
+];
+
+/// File extensions (lower case, without the dot) the decoder can play.
+#[cfg(feature = "opus")]
 pub const AUDIO_EXTENSIONS: &[&str] = &[
     "mp3", "mp2", "mp1", "flac", "ogg", "oga", "wav", "wave", "aif", "aiff", "m4a", "m4b", "mp4",
     "aac", "opus",

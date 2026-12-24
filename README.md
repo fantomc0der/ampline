@@ -2,19 +2,69 @@
 
 A classic-style music player for the terminal, written in Rust. It brings the feel of the late-90s desktop players to a TUI: single-key transport controls, a playlist editor, a 10-band equalizer with presets, a spectrum analyzer and oscilloscope, shuffle and repeat, M3U and PLS playlists, and internet radio.
 
-Ampline is an original program with its own look and themes. It is not affiliated with any other player.
+Ampline is an original program with its own name, look and themes. It is not affiliated with any other player, and it does not read other players' skins or plugins. [docs/COMPROMISES.md](docs/COMPROMISES.md) lists what changed in the move from a desktop window to a terminal.
 
-## Status
+```
+┌ ampline ─────────────────────────────────────────────────────────────────────┐
+│▶          █▀█ ▄ █▀█ █▀█  1. Artist - Title (3:42)                            │
+│           █ █ ▄ █ █ █ █  256 kbps   44 kHz  mono stereo                      │
+│           ▀▀▀   ▀▀▀ ▀▀▀  ▃▃    ▂▂ ▅▅ ▁▁                                      │
+│VOL ━━━━━●── BAL ───●───  ██ ▆▆ ██ ██ ██ ▇▇ ▇▇ ▇▇ ▆▆ ▅▅ ▅▅ ▅▅ ▃▃ ▂▂ ▁▁        │
+│━━━━━━━━━━━━━━━━●─────────────────────────────────────────────────────────────│
+│[◀◀] [▶] [▮▮] [■] [▶▶] [▲]                                      SHUF REP EQ PL│
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ equalizer ───────────────────────────────────────────────────────────────────┐
+│ON AUTO PRESETS  Flat                                                         │
+│+12   │       │      │     │      │      │     │      │     │      │      │   │
+│      │       │      │     │      │      │     │      │     │      │      │   │
+│  0   ▅       ▅      ▅     ▅      ▅      ▅     ▅      ▅     ▅      ▅      ▅   │
+│      │       │      │     │      │      │     │      │     │      │      │   │
+│-12   │       │      │     │      │      │     │      │     │      │      │   │
+│      0       0      0     0      0      0     0      0     0      0      0   │
+│     PRE      60    170   310    600     1k    3k     6k   12k    14k    16k  │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ playlist · 3 ────────────────────────────────────────────────────────────────┐
+│▶ 1. Artist - Title                                                       3:42│
+│  2. Another Artist - Another Title                                       4:05│
+│  3. Some Radio Station                                                       │
+│[Add] [Dir] [URL] [Load] [Save] [Menu]                               0:00/7:47│
+└──────────────────────────────────────────────────────────────────────────────┘
+```
 
-Under construction. See [docs/PROGRESS.md](docs/PROGRESS.md) for what works today.
+## Features
 
-## Build
+- Plays MP3, MP2, FLAC, Ogg Vorbis, WAV, AIFF, AAC (LC) and ALAC, in `.m4a`/`.mp4` too. Opus is an optional build feature.
+- Gapless track changes, seeking, pause, stop with fade-out, stop after the current track.
+- Playlist editor: add files, folders and addresses, multi-selection, move, sort, reverse, randomize, remove duplicates and missing files, a play queue, jump to file by typing.
+- Reads and writes `.m3u`, `.m3u8` and `.pls` playlists.
+- Shuffle (every track once before any repeats), repeat, and manual playlist advance.
+- 10-band equalizer with preamp, built-in and user presets, per-track presets, `.eqf` import and export.
+- Spectrum analyzer with peak caps and an oscilloscope.
+- Internet radio over http and https (MP3, AAC-LC and Ogg Vorbis streams) with live stream titles.
+- Full mouse support: buttons, sliders, playlist selection, drag to reorder, wheel.
+- Four color themes, a compact one-line mode, and layouts that adapt down to very small terminals.
+- Remembers the playlist, the current track, volume, equalizer and view settings between sessions.
+
+## Install
+
+Requires Rust 1.89 or newer.
+
+```sh
+cargo install --path .
+```
+
+or build without installing:
 
 ```sh
 cargo build --release
+./target/release/ampline
 ```
 
-Requires Rust 1.89 or newer. On Linux, install the ALSA development headers first (`libasound2-dev` on Debian and Ubuntu).
+On Linux, install the ALSA development headers first (`libasound2-dev` on Debian and Ubuntu). Windows and macOS need nothing extra.
+
+To include Opus decoding, add `--features opus`. That compiles the bundled libopus C code, so it needs a C compiler and CMake.
+
+A terminal with truecolor and Unicode block characters gives the best picture (Windows Terminal, iTerm2, kitty, WezTerm, GNOME Terminal and most others).
 
 ## Usage
 
@@ -22,10 +72,204 @@ Requires Rust 1.89 or newer. On Linux, install the ALSA development headers firs
 ampline [OPTIONS] [ITEM]...
 ```
 
-Items are audio files, folders, playlists (`.m3u`, `.m3u8`, `.pls`) or http(s) stream URLs. Run `ampline --help` for the options.
+Items are audio files, folders (searched for audio files), playlists (`.m3u`, `.m3u8`, `.pls`) or http(s) stream addresses.
+
+| Command | What it does |
+|---|---|
+| `ampline` | Restores the playlist of the last session, stopped |
+| `ampline ~/Music/album` | Replaces the playlist with the folder's tracks and starts playing |
+| `ampline -e song.flac` | Appends to the saved playlist without starting playback |
+| `ampline http://example.com/stream` | Plays an internet radio stream |
+
+| Option | Meaning |
+|---|---|
+| `-e`, `--enqueue` | Append the items to the saved playlist instead of replacing it |
+| `--theme <NAME>` | Color theme for this session: `classic`, `amber`, `ice` or `mono` |
+| `--config-dir <DIR>` | Read and write settings in DIR instead of the user configuration folder |
+| `--null-audio` | Run without a sound device (silent playback clock) |
+| `--no-mouse` | Do not capture the mouse, leaving the terminal's own text selection alone |
+| `-h`, `--help` | Print the help |
+| `-V`, `--version` | Print the version |
+
+If no sound device can be opened, Ampline says so in the title line and keeps running silently.
+
+You can also drop files onto the terminal window, or paste paths and addresses (one per line), to add them to the playlist.
+
+## The screen
+
+Three panes are stacked top to bottom: the main pane (status, time, title, track facts, visualizer, volume, balance, seek bar, transport buttons and mode indicators), the equalizer, and the playlist. `Tab` moves the focus between them; the focused pane has the highlighted border and receives the keys marked with its name below.
+
+The title line scrolls when the title is longer than the pane. It also doubles as the status line: volume, balance, seek target, equalizer changes and error messages appear there for a moment.
+
+When the terminal is too small for all panes, the equalizer is hidden first, then the playlist, and finally the main pane shrinks to a one-line bar. `Ctrl+W` switches to that compact bar by choice.
+
+## Keys
+
+Press `F1` or `?` inside the player for the complete, searchable key reference. It is generated from the same table the program uses, so it is always right. Letters are shown in upper case; press them without Shift unless Shift is listed.
+
+### Playback (everywhere)
+
+| Key | Action |
+|---|---|
+| `Z` | Previous track |
+| `X` | Play (restarts the track when already playing) |
+| `C` | Pause or resume |
+| `V` | Stop |
+| `B` | Next track |
+| `Shift+V` | Stop with fade-out |
+| `Ctrl+V`, `Alt+V` | Stop after the current track |
+| `Left`, `Right` | Back or forward 5 seconds |
+| `Ctrl+Left`, `Ctrl+Right` | Back or forward 1 minute |
+| `S` | Toggle shuffle |
+| `R` | Toggle repeat |
+| `Shift+R` | Toggle manual playlist advance |
+| `T`, `Ctrl+T` | Elapsed or remaining time |
+| `Ctrl+Z`, `Ctrl+B` | First or last track of the playlist |
+
+### Volume and balance (everywhere)
+
+| Key | Action |
+|---|---|
+| `=`, `+` | Volume up |
+| `-`, `_` | Volume down |
+| `[`, `]` | Balance left or right |
+
+### Files (everywhere)
+
+| Key | Action |
+|---|---|
+| `L` | Open files (replaces the playlist). In the playlist pane: add files |
+| `Shift+L`, `Insert` | Add a folder |
+| `Ctrl+L`, `Ctrl+O`, `U` | Add an address (a stream or a file path) |
+| `J`, `F3` | Jump to file: type to filter, `Enter` plays, `Alt+Q` queues |
+| `Ctrl+J`, `G` | Jump to time (`90`, `1:30` or `1:02:03`) |
+| `Alt+3`, `F10` | File info |
+
+### View (everywhere)
+
+| Key | Action |
+|---|---|
+| `Tab`, `Shift+Tab` | Next or previous pane |
+| `Alt+G`, `F2` | Show or hide the equalizer |
+| `Alt+E`, `F4` | Show or hide the playlist |
+| `Ctrl+W`, `F8` | Compact mode |
+| `F5` | Visualizer: spectrum, oscilloscope or off |
+| `F7` | Toggle visualizer peaks |
+| `Alt+S`, `F6` | Next theme |
+| `F9`, `M` | Playlist menu |
+| `F1`, `?` | Key reference |
+| `Ctrl+Q`, `Ctrl+C` | Quit |
+
+### Main pane
+
+| Key | Action |
+|---|---|
+| `Up`, `Down` | Volume up or down |
+| `Space` | Pause or resume |
+| `Home`, `End` | First or last track of the playlist |
+| `I` | File info |
+| `Q` | Quit |
+
+### Number keys (main pane and playlist)
+
+These follow the classic numeric keypad layout.
+
+| Key | Action |
+|---|---|
+| `1`, `3` | 10 tracks back or forward |
+| `4`, `5`, `6` | Previous track, play, next track |
+| `7`, `9` | Back or forward 5 seconds |
+| `2`, `8` | Volume down or up |
+| `0` | Open files |
+| `.` | Jump to file |
+
+### Playlist pane
+
+| Key | Action |
+|---|---|
+| `Up`, `Down` | Move the cursor |
+| `Shift+Up`, `Shift+Down` | Extend the selection |
+| `Home`, `End`, `PageUp`, `PageDown` | Move by more |
+| `Enter` | Play the entry under the cursor |
+| `Space` | Scroll to the current track |
+| `Delete` | Remove the selection |
+| `Ctrl+Delete`, `K` | Keep only the selection |
+| `Alt+Delete` | Remove missing files |
+| `Alt+Up`, `Alt+Down` | Move the selection up or down |
+| `Ctrl+A`, `Ctrl+D` | Select all or none |
+| `Ctrl+I`, `*` | Invert the selection |
+| `Q` | Queue or unqueue the selection to play next |
+| `Ctrl+N` | Clear the playlist |
+| `Ctrl+O`, `Ctrl+S` | Load or save a playlist |
+| `Ctrl+R`, `Alt+R` | Reverse or randomize the order |
+| `Alt+1`, `Alt+2`, `Alt+3` | Sort by title, file name or path |
+| `I` | File info for the entry under the cursor |
+
+### Equalizer pane
+
+| Key | Action |
+|---|---|
+| `Left`, `Right` | Select a slider (the preamp, then the ten bands) |
+| `Up`, `Down` | Raise or lower the selected slider by 1 dB |
+| `1` to `9`, `0` | Raise band 1 to 10 |
+| `Q` `W` `E` `R` `T` `Y` `U` `I` `O` `P` | Lower band 1 to 10 |
+| `` ` ``, `~` | Raise or lower the preamp |
+| `N` | Equalizer on or off |
+| `A` | Auto-load per-track presets on or off |
+| `S` | Presets: load, save, delete, save for this track, import and export `.eqf` |
+| `F` | Flatten the curve |
+| `Space` | Pause or resume |
+
+### Dialogs
+
+`Esc` closes any dialog. Lists move with the arrow keys, `PageUp`, `PageDown`, `Home` and `End`. In the file browser, `Enter` opens a folder or takes a file, `Backspace` or `Left` goes to the parent folder, `Space` marks entries, and `A` or `Ctrl+Enter` takes the marked entries (or the whole folder when nothing is marked). Text fields accept pasted text.
+
+## Mouse
+
+| Where | Action |
+|---|---|
+| Transport buttons, `[▲]` | Click to run them (`[▲]` opens files) |
+| `SHUF`, `REP`, `EQ`, `PL` | Click to toggle shuffle, repeat, the equalizer pane, the playlist pane |
+| Time display | Click to switch between elapsed and remaining time |
+| Visualizer | Click to cycle spectrum, oscilloscope, off |
+| Seek bar | Click or drag; the title line shows the target and the seek happens on release |
+| Volume and balance sliders | Click or drag. The balance snaps to the center |
+| Equalizer sliders | Click or drag; near the middle they snap to 0 dB |
+| `ON`, `AUTO`, `PRESETS` | Click to toggle or open the presets |
+| Playlist row | Click selects, `Ctrl`+click toggles, `Shift`+click selects a range, double click plays |
+| Selected playlist rows | Drag up or down to reorder |
+| Playlist footer buttons | Add files, add a folder, add an address, load, save, menu |
+| Any pane | Click gives it the focus |
+| Wheel over the main pane | Volume |
+| Wheel over the seek bar or balance | Seek 5 seconds, or change the balance |
+| Wheel over the playlist | Scroll by three rows |
+| Wheel over an equalizer slider | Change it by 1 dB |
+| Dialog rows | Click selects (menu entries run at once), double click activates, the wheel scrolls |
+
+A slider stays held until the button is released, even when the pointer leaves it. Some terminals reserve `Shift`+drag for their own text selection; use `--no-mouse` if you would rather keep the terminal's selection everywhere.
+
+## Settings
+
+Settings and the last playlist are saved on quit in the per-user configuration folder (`%APPDATA%\ampline\config` on Windows, `~/.config/ampline` on Linux, `~/Library/Application Support/ampline` on macOS), or in the folder given with `--config-dir`.
+
+- `ampline.toml` holds the settings. Besides everything the keys change, it has a few values that are only set there: `volume_step` (percent per volume key press, default 2), `seek_step_secs` (seconds per seek key press, default 5), `fade_out_ms` (length of the fade for `Shift+V`, default 2000), `resume_position` (start the restored track where it stopped), `vis_falloff` and `peak_falloff` (`slower`, `slow`, `moderate`, `fast`, `faster`) and `mouse`.
+- `ampline.m3u8` holds the playlist.
+
+A settings file that cannot be read is kept as `ampline.toml.bak` and defaults are used.
+
+## Development
+
+```sh
+cargo build
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+The tests need no sound device: they pull audio by hand or use the silent output. `cargo test -- --ignored` also opens the real sound device and plays silence through it.
 
 ## Documentation
 
+- [docs/COMPROMISES.md](docs/COMPROMISES.md): what changed or was left out compared with a classic desktop player
 - [docs/research/player-behavior.md](docs/research/player-behavior.md): the classic player behavior this project follows
 - [docs/research/stack.md](docs/research/stack.md): why Rust, and which crates
-- [docs/PROGRESS.md](docs/PROGRESS.md): build progress and how to resume
+- [docs/PROGRESS.md](docs/PROGRESS.md): what is done, what was verified and what remains

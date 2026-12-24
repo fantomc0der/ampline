@@ -350,7 +350,7 @@ fn open_stream(
         .as_ref()
         .and_then(|params| params.audio())
         .context("the audio track has no codec parameters")?;
-    let codec = symphonia::default::get_codecs()
+    let codec = codecs()
         .make_audio_decoder(params, &AudioDecoderOptions::default())
         .context("unsupported codec")?;
     let header = Header {
@@ -450,6 +450,26 @@ fn downmix_gains(layout: &Channels, count: usize) -> Vec<[f32; 2]> {
         *gain = [gain[0] / loudest, gain[1] / loudest];
     }
     gains
+}
+
+/// The codecs to decode with: symphonia's own, plus Opus when the `opus` feature is on.
+#[cfg(feature = "opus")]
+fn codecs() -> &'static symphonia::core::codecs::registry::CodecRegistry {
+    use std::sync::OnceLock;
+    use symphonia::core::codecs::registry::CodecRegistry;
+
+    static REGISTRY: OnceLock<CodecRegistry> = OnceLock::new();
+    REGISTRY.get_or_init(|| {
+        let mut registry = CodecRegistry::new();
+        symphonia::default::register_enabled_codecs(&mut registry);
+        registry.register_audio_decoder::<symphonia_adapter_libopus::OpusDecoder>();
+        registry
+    })
+}
+
+#[cfg(not(feature = "opus"))]
+fn codecs() -> &'static symphonia::core::codecs::registry::CodecRegistry {
+    symphonia::default::get_codecs()
 }
 
 #[cfg(test)]

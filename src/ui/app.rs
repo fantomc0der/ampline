@@ -767,7 +767,11 @@ impl App {
                 let on = self.player.toggle_stop_after_current();
                 self.say(format!("Stop after current track: {}", on_off(on)), now);
             }
-            Action::SeekBy(seconds) => self.player.seek_by(seconds),
+            Action::SeekBy(seconds) => {
+                // The five-second step of the keys and the wheel is a setting.
+                let step = self.player.config.seek_step_secs as i32;
+                self.player.seek_by(if seconds.abs() == 5 { seconds.signum() * step } else { seconds });
+            }
             Action::SeekTo(fraction) => self.player.seek_to_fraction(fraction),
             Action::SeekToTime(time) => self.player.seek_to(time),
             Action::JumpTracks(delta) => self.player.jump_tracks(delta),
@@ -1133,9 +1137,11 @@ pub fn start(args: &Args, output: Option<OutputKind>) -> anyhow::Result<App> {
     Ok(App::new(player, dir))
 }
 
-/// Writes the sequences that give the terminal's mouse and paste handling back.
-fn leave_modes(out: &mut impl Write) -> io::Result<()> {
-    execute!(out, DisableMouseCapture, DisableBracketedPaste)
+/// Gives the terminal's mouse and paste handling back. Each mode is released on its
+/// own, because releasing one that was never taken can fail (on Windows, the mouse).
+fn leave_modes(out: &mut impl Write) {
+    let _ = execute!(out, DisableBracketedPaste);
+    let _ = execute!(out, DisableMouseCapture);
 }
 
 /// Runs the player in the terminal until the user quits.
@@ -1146,7 +1152,7 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
     // ratatui's own hook restores the screen; ours runs first and releases the mouse.
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = leave_modes(&mut io::stdout());
+        leave_modes(&mut io::stdout());
         previous(info);
     }));
 
@@ -1157,7 +1163,7 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
         }
         event_loop(&mut terminal, &mut app)
     })();
-    let _ = leave_modes(&mut io::stdout());
+    leave_modes(&mut io::stdout());
     ratatui::restore();
     let saved = app.save().context("cannot save the settings");
     result.and(saved)
@@ -1177,6 +1183,7 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> anyhow::Result<(
         if app.should_quit() {
             return Ok(());
         }
+        anyhow::ensure!(!app.player.engine_lost(), "the audio engine stopped unexpectedly");
         let deadline = now + app.frame_time();
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -1742,6 +1749,18 @@ mod tests {
         assert!(position > Duration::from_secs(6) && position < Duration::from_secs(9), "{position:?}");
         assert_eq!(rig.app.status(), None);
 
+        // The seek keys move by the configured step; a minute is always a minute.
+        rig.app.execute(Action::SeekToTime(Duration::ZERO), rig.t);
+        rig.app.player.config.seek_step_secs = 3;
+        rig.press(KeyCode::Right);
+        rig.press(KeyCode::Right);
+        assert_eq!(rig.app.player.position(), Duration::from_secs(6));
+        rig.press(KeyCode::Left);
+        assert_eq!(rig.app.player.position(), Duration::from_secs(3));
+        rig.key(KeyCode::Right, KeyModifiers::CONTROL);
+        assert_eq!(rig.app.player.position(), Duration::from_secs(30), "clamped to the end of the track");
+        rig.click_on(Target::Stop);
+
         rig.click_on(Target::TogglePlaylist);
         assert_eq!(rig.app.layout().playlist, None);
         rig.click_on(Target::ToggleEqualizer);
@@ -1979,11 +1998,14 @@ mod tests {
     #[test]
     fn leaving_releases_the_mouse_and_paste_modes() {
         let mut out = Vec::new();
-        let result = leave_modes(&mut out);
+        leave_modes(&mut out);
         let text = String::from_utf8_lossy(&out);
-        // Where the console cannot take escape sequences, crossterm calls the system instead.
-        if result.is_ok() && !out.is_empty() {
+        // On Windows the mouse is released through the console API, and without a
+        // console nothing can be written at all.
+        if cfg!(not(windows)) {
             assert!(text.contains("\u{1b}[?1000l"), "mouse reporting off: {text:?}");
+        }
+        if cfg!(not(windows)) || !out.is_empty() {
             assert!(text.contains("\u{1b}[?2004l"), "bracketed paste off: {text:?}");
         }
     }

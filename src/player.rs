@@ -73,6 +73,8 @@ pub struct Player {
     /// Offset to start at when the restored track is first played.
     resume_at: Option<(EntryId, Duration)>,
     notices: VecDeque<String>,
+    /// The engine thread is gone (it panicked); nothing can be played any more.
+    engine_lost: bool,
     tag_requests: Option<Sender<(EntryId, PathBuf)>>,
     tag_results: Receiver<(EntryId, Option<String>, Option<Duration>)>,
 }
@@ -105,6 +107,7 @@ impl Player {
             pending_position: None,
             resume_at: None,
             notices: VecDeque::new(),
+            engine_lost: false,
             tag_requests,
             tag_results,
         };
@@ -814,9 +817,22 @@ impl Player {
         while let Ok((entry, title, duration)) = self.tag_results.try_recv() {
             self.playlist.update(entry, title, duration);
         }
-        while let Ok(event) = self.events.try_recv() {
-            self.handle_event(event);
+        loop {
+            match self.events.try_recv() {
+                Ok(event) => self.handle_event(event),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.engine_lost = true;
+                    break;
+                }
+            }
         }
+    }
+
+    /// True once the audio engine has stopped running, which only a bug in a decoder
+    /// can cause. The program should save and exit.
+    pub fn engine_lost(&self) -> bool {
+        self.engine_lost
     }
 
     fn handle_event(&mut self, event: Event) {

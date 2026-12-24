@@ -1,0 +1,82 @@
+# Compromises
+
+Ampline follows the behavior of the classic desktop players of the late 1990s (see [research/player-behavior.md](research/player-behavior.md)) but runs in a terminal, and it is an original program with its own name and look. This page lists what changed on the way and what was left out, with the terminal equivalent where there is one.
+
+## Look
+
+| Classic | Ampline | Why |
+|---|---|---|
+| Bitmap skins (`.wsz`) | Four built-in color themes (`classic`, `amber`, `ice`, `mono`), cycled with `F6` | A terminal draws characters, not bitmaps. Skin files are not read. |
+| Three separate, freely placed windows that dock to each other | Three panes stacked top to bottom, each can be hidden (`F2`, `F4`) | A terminal program has one surface and does not own its window. |
+| Windowshade mode per window | One compact mode: the main pane becomes a one-line bar (`Ctrl+W`); hiding a pane takes the place of shading it | One line is the smallest useful unit in a terminal. |
+| Pixel-exact bitmap digits and marquee font | Large digits built from half-block characters, the title in the terminal's own font | Text resolution. Wide characters (CJK, emoji) are handled by cell width. |
+| Smooth pixel scrolling of the title | The title steps one cell about every 220 ms | Cells are the smallest step. |
+| 19-band, 76-pixel spectrum with a fixed size | The spectrum uses as many bars as the pane width allows, with eighth-block heights; the oscilloscope uses braille dots | Makes use of whatever size the terminal has. |
+| Double size (`Ctrl+D`), always on top (`Ctrl+A`), minimize, EasyMove | Not available | The terminal emulator controls font size and the window. |
+| Clutterbar, system menu, main menu | `F1` lists every key; `F9` opens a playlist menu | There is no menu bar; everything is a key or a click. |
+
+## Sound
+
+| Classic | Ampline | Why |
+|---|---|---|
+| Input plugins for many formats, including MIDI, tracker modules and CD audio | Built in: MP3, MP2, FLAC, Ogg Vorbis, WAV, AIFF, AAC-LC, ALAC. Opus with the `opus` build feature. No MIDI, modules, WMA or CD audio | Only formats with a maintained decoder library are included; there is no plugin system. |
+| HE-AAC streams | Not supported (AAC-LC only) | The decoder library does not implement the HE extensions. |
+| Output plugins and their settings | The system's default sound device, resampled to its rate; a silent output when no device opens | One portable output path. No device picker yet. |
+| DSP and effect plugins | The built-in chain only: preamp, 10-band equalizer, balance, volume, and a limiter that prevents clipping when bands are boosted | No plugin system. |
+| Equalizer built on the MP3 decoder's bands | Ten peaking filters at 60, 170, 310, 600, 1k, 3k, 6k, 12k, 14k and 16k Hz, ±12 dB | Works the same for every format. The curve will not match the original bit for bit. |
+| Preset list with the original gain values | The familiar preset names with gain values designed for this program | The original preset data was not copied. `.eqf` files import and export. |
+| Crossfade (an output plugin feature) | Not available; track changes are gapless | Left out to keep the engine simple. |
+| Volume slider with 64 steps | Percent, changed 2 at a time by default (`volume_step`), with a squared curve so the lower half is usable | A finer and more even feel. |
+
+## Playlist
+
+| Classic | Ampline | Why |
+|---|---|---|
+| Add, Rem, Sel, Misc and List button menus | The same commands as keys, as footer buttons for the common ones, and all together in the playlist menu (`F9`) | Pop-up menus on tiny buttons do not translate well to text. |
+| Drag files from the file manager | Drop files on the terminal window (they arrive as pasted paths), or use the built-in file browser | A terminal has no drag-and-drop protocol. |
+| System file dialogs | A built-in browser: folders first, parent with `Backspace`, mark with `Space`, drive roots on Windows | A terminal program cannot show system dialogs. |
+| Edit an entry's path in place (`Ctrl+E`) | Not available; remove and add again | Rarely used. |
+| Playlist search and "send to" | Jump to file (`J`) filters by typing; there is no "send to" | |
+| HTML playlist export, playlist font and color settings | Not available | |
+| File info editor (ID3 tag editing) | File info shows tags and technical facts, read-only | Tag writing is out of scope. |
+| Bookmarks, play history | Not available | |
+| Media library, video window, minibrowser | Not available | Outside the core of a music player. |
+
+## Keys
+
+Terminals cannot deliver every key combination a desktop program sees, and some combinations belong to features that do not exist here. The in-app key reference (`F1`) is generated from the key table, and [the README](../README.md#keys) lists every key. The differences:
+
+| Classic key | Ampline | Why |
+|---|---|---|
+| Numeric keypad transport keys | The digit keys `0` to `9` and `.` do the same in the main pane and playlist | Most terminals do not tell keypad digits from the digit row. In the equalizer pane the digits move the bands instead. |
+| `Ctrl+A` always on top, `Ctrl+D` double size | Select all and select none in the playlist | The window features do not exist. |
+| `Alt+W`, `Alt+G`, `Alt+E` show or hide windows | `Alt+G`/`F2` equalizer, `Alt+E`/`F4` playlist; the main pane cannot be hidden | Function keys are offered because some terminals keep `Alt` combinations for their own menus. |
+| `Ctrl+V` stop after current | `Ctrl+V` and `Alt+V` | Some terminals use `Ctrl+V` for paste. |
+| `Alt+S` skin selector | Next theme (also `F6`) | |
+| `Ctrl+P` preferences | Settings live in `ampline.toml` | No preferences window. |
+| `Ctrl+K`, `Alt+K` visualization plugin | `F5` cycles the built-in visualizer | No plugins. |
+| `Alt+L`, `Alt+T`, `Alt+V`, `Alt+M`, `Alt+F`, `Ctrl+H`, `Ctrl+Alt+N`, `Ctrl+Alt+G` | Not bound | Media library, minibrowser, video, minimize, main menu, history, new instance and HTML playlist do not exist. |
+| Global hotkeys and media keys | Not available | A terminal only receives keys while it has the focus. |
+| `Shift`+drag and similar mouse gestures | Some terminals keep `Shift`+drag for their own text selection | Use `Shift`+arrow keys, or `--no-mouse` to give the mouse back to the terminal. |
+
+## Behavior kept on purpose
+
+These are easy to get "modern" by accident, so they are stated here:
+
+- Previous always goes to the previous track, even in the middle of one. On the first track with repeat off it restarts the track.
+- Play while playing restarts the track.
+- Next and Previous while stopped change the track without starting playback.
+- Stop keeps the current track and returns to its start.
+- With repeat off, playback stops at the end of the list and the last track stays current.
+- Manual playlist advance plays one track and stops; with repeat on it plays that track again.
+- Shuffle plays every track once before any track repeats.
+- The seek bar seeks when the mouse button is released, and shows the target in the title line while it is held.
+- The title line doubles as the status line for volume, balance, seek target and equalizer changes.
+
+## Known limits
+
+- A network stream that stalls can hold up the audio thread for up to its read timeout. Stop, play and seek still silence the audio at once, but the next command takes effect only after the timeout.
+- Streams must be plain `http` or `https` with MP3, AAC-LC or Ogg Vorbis audio. Servers that answer with chunked transfer encoding are refused. The old `ICY 200 OK` status line is accepted over plain http only.
+- The settings and the playlist are saved on quit. If the terminal is closed without quitting, changes made in that session are lost.
+- There is no automated test for Opus decoding, because no Opus encoder is available to generate a test file. The feature builds and links.
+- Damaged files that the decoder reports as errors are skipped. If a decoder crashes outright on a damaged file, the program saves the session and exits with an error message.
