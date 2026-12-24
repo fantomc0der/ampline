@@ -1,0 +1,39 @@
+[package]
+name = "ampline"
+version = "0.1.0"
+edition = "2024"
+description = "A classic-style music player for the terminal"
+license = "MIT"
+rust-version = "1.89"
+
+[dependencies]
+anyhow = "1.0.105"
+audioadapter-buffers = "5.2.0"
+biquad = "0.6.0"
+cpal = "0.18.2"
+directories = "6.0.0"
+lofty = "0.26.0"
+ratatui = "0.30.2"
+realfft = "3.5.1"
+rtrb = "0.4.1"
+rubato = "5.1.1"
+serde = { version = "1.0.230", features = ["derive"] }
+symphonia = { version = "0.6.1", default-features = false, features = ["opt-simd", "mp3", "mp2", "flac", "ogg", "vorbis", "wav", "pcm", "adpcm", "aac", "isomp4", "alac", "aiff", "id3v1", "id3v2", "ape"] }
+toml = "1.2.3"
+unicode-segmentation = "1.14.0"
+unicode-width = "0.2.3"
+ureq = "3.6.0"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[features]
+default = []
+
+# Optimize dependencies in debug builds: decoding and DSP are far too slow otherwise.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
