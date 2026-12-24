@@ -9,11 +9,15 @@ Ampline follows the behavior of the classic desktop players of the late 1990s (s
 | Bitmap skins (`.wsz`) | Four built-in color themes (`classic`, `amber`, `ice`, `mono`), cycled with `F6` | A terminal draws characters, not bitmaps. Skin files are not read. |
 | Three separate, freely placed windows that dock to each other | Three panes stacked top to bottom, each can be hidden (`F2`, `F4`) | A terminal program has one surface and does not own its window. |
 | Windowshade mode per window | One compact mode: the main pane becomes a one-line bar (`Ctrl+W`); hiding a pane takes the place of shading it | One line is the smallest useful unit in a terminal. |
-| Pixel-exact bitmap digits and marquee font | Large digits built from half-block characters, the title in the terminal's own font | Text resolution. Wide characters (CJK, emoji) are handled by cell width. |
+| Pixel-exact bitmap digits and marquee font | Segment digits three rows high built from box-drawing lines, the title in the terminal's own font | Text resolution. Wide characters (CJK, emoji) are handled by cell width. |
 | Smooth pixel scrolling of the title | The title steps one cell about every 220 ms | Cells are the smallest step. |
-| 19-band, 76-pixel spectrum with a fixed size | The spectrum uses as many bars as the pane width allows, with eighth-block heights; the oscilloscope uses braille dots | Makes use of whatever size the terminal has. |
+| 19-band, 76-pixel spectrum, 16 pixels high | 19 bars one cell wide and two rows high, with eighth-block heights, so 16 levels; fewer bars in a narrow pane and one row in a short one. The oscilloscope uses braille dots | The same number of bars and levels at text resolution. |
+| Skinnable visualizer colors, thin or thick bands | A color ramp per theme; the normal, fire and line colorings; no thin bands | A bar cannot be thinner than a cell. |
 | Double size (`Ctrl+D`), always on top (`Ctrl+A`), minimize, EasyMove | Not available | The terminal emulator controls font size and the window. |
-| Clutterbar, system menu, main menu | `F1` lists every key; `F9` opens a playlist menu | There is no menu bar; everything is a key or a click. |
+| Clutterbar with five letters, system menu | Three letters beside the display: `O` opens the main menu, `I` the file info, `V` the visualizer options | Always on top and double size mean nothing in a terminal. |
+| Main menu with skins, plugins, bookmarks and preferences | A main menu (`F9`, `M`, `Alt+F`, or the right mouse button) with opening files, the panes, the playback options, the visualizer options and the playlist commands | The rest has no counterpart here. `F1` still lists every key. |
+| Title bar buttons: minimize, windowshade, close | The main pane's title bar has one mark, for compact mode; the equalizer and the playlist have one that hides them. `Ctrl+Q` quits | A close button that ends the program is too easy to hit by accident in a terminal. |
+| Buttons that stay down while the mouse button is held | A used button is drawn pressed for a moment | Many terminals report a press and its release together. |
 
 ## Sound
 
@@ -32,7 +36,7 @@ Ampline follows the behavior of the classic desktop players of the late 1990s (s
 
 | Classic | Ampline | Why |
 |---|---|---|
-| Add, Rem, Sel, Misc and List button menus | The same commands as keys, as footer buttons for the common ones, and all together in the playlist menu (`F9`) | Pop-up menus on tiny buttons do not translate well to text. |
+| Add, Rem, Sel, Misc and List button menus | The same five buttons, each opening its menu above itself, and all the commands together in the playlist menu (`F9`). The commands are grouped for this program and are not a copy of the original menus | Sorting sits under Misc with the file info; there is no "new list" entry because Clear does the same. |
 | Drag files from the file manager | Drop files on the terminal window (they arrive as pasted paths), or use the built-in file browser | A terminal has no drag-and-drop protocol. |
 | System file dialogs | A built-in browser: folders first, parent with `Backspace`, mark with `Space`, drive roots on Windows | A terminal program cannot show system dialogs. |
 | Edit an entry's path in place (`Ctrl+E`) | Not available; remove and add again | Rarely used. |

@@ -37,7 +37,7 @@ This is the committed record of the build, so the work can be picked up from a f
 
 ## Decisions
 
-- Name and look are original: the program is `ampline`, with its own layout and color themes. Skin files and the original preset values are not used.
+- The name and the artwork are original: the program is `ampline`, drawn from characters in its own color themes. The arrangement follows the classic player: a display with the time and the visualizer, the title, the sliders, the seek bar and the transport buttons; then the equalizer; then the playlist editor. Skin files, skin color tables and the original preset values are not used.
 - Stack: Rust, ratatui + crossterm, symphonia, cpal, rubato, lofty, biquad, realfft, rtrb. Reasons are in `docs/research/stack.md`.
 - Behavior reference: `docs/research/player-behavior.md`. Where that document marks a behavior as unverified, its recommendation is followed.
 - Everything that differs from a classic desktop player is listed in `docs/COMPROMISES.md`.
@@ -61,7 +61,7 @@ By hand:
 Nothing from the plan. Not yet verified, because it needs a person at the keyboard:
 
 - Listening to real music through the sound device (volume, balance, equalizer by ear, gapless joins, seeking).
-- Interactive use in a real terminal: mouse clicks and drags, key combinations that terminals treat differently (`Alt` combinations, `Ctrl+V`, function keys), and how the themes look in different terminals.
+- Interactive use in a real terminal: mouse clicks and drags, the right mouse button and `Shift` or `Ctrl` clicks (which some terminals keep for themselves), key combinations that terminals treat differently (`Alt` combinations, `Ctrl+V`, function keys), and how the themes, the box-drawing digits and the reversed cells of the equalizer thumbs look in different terminals and fonts.
 - Linux and macOS. The code has no platform-specific parts beyond what the crates provide, but it has only been built and tested on Windows.
 - A real internet radio station. Streams are tested against local test servers, including ICY titles and misbehaving servers.
 

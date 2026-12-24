@@ -5,31 +5,34 @@ A classic-style music player for the terminal, written in Rust. It brings the fe
 Ampline is an original program with its own name, look and themes. It is not affiliated with any other player, and it does not read other players' skins or plugins. [docs/COMPROMISES.md](docs/COMPROMISES.md) lists what changed in the move from a desktop window to a terminal.
 
 ```
-┌ ampline ─────────────────────────────────────────────────────────────────────┐
-│▶          █▀█ ▄ █▀█ █▀█  1. Artist - Title (3:42)                            │
-│           █ █ ▄ █ █ █ █  256 kbps   44 kHz  mono stereo                      │
-│           ▀▀▀   ▀▀▀ ▀▀▀  ▃▃    ▂▂ ▅▅ ▁▁                                      │
-│VOL ━━━━━●── BAL ───●───  ██ ▆▆ ██ ██ ██ ▇▇ ▇▇ ▇▇ ▆▆ ▅▅ ▅▅ ▅▅ ▃▃ ▂▂ ▁▁        │
-│━━━━━━━━━━━━━━━━●─────────────────────────────────────────────────────────────│
-│[◀◀] [▶] [▮▮] [■] [▶▶] [▲]                                      SHUF REP EQ PL│
+╒══════════════════════════════════ AMPLINE ═══════════════════════════════ ▴ ═╕
+│O  ▶               ┏━━┓ ━━━┓ ▪ ┏━━┓ ━━━┓   1. Artist - Title (3:42)           │
+│I                  ┃  ┃ ┏━━┛   ┃  ┃    ┃                                      │
+│V                  ┗━━┛ ┗━━━ ▪ ┗━━┛    ┃    256  kbps  44  kHz     mono stereo│
+│   ▃ ▃ ▂ ▂ ▁ ▁   ▁                                                            │
+│   ▄ ▄ ▄ ▄ ▄ ▄ ▆ ▄   ▆   ▄     ▃   ▃   ▃  VOL ━━━━━━██━━ BAL ━▐█▌━ ■ EQ  ■ PL │
+│━━━━━━━━━━━━━━━━████━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━│
+│ ◀◀   ▶   ▮▮   ■   ▶▶    ▲                                □ SHUFFLE  □ REPEAT │
 └──────────────────────────────────────────────────────────────────────────────┘
-┌ equalizer ───────────────────────────────────────────────────────────────────┐
-│ON AUTO PRESETS  Flat                                                         │
-│+12   │       │      │     │      │      │     │      │     │      │      │   │
-│      │       │      │     │      │      │     │      │     │      │      │   │
-│  0   ▅       ▅      ▅     ▅      ▅      ▅     ▅      ▅     ▅      ▅      ▅   │
-│      │       │      │     │      │      │     │      │     │      │      │   │
-│-12   │       │      │     │      │      │     │      │     │      │      │   │
+╒═════════════════════════════════ EQUALIZER ══════════════════════════════ × ═╕
+│■ ON  □ AUTO    ⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒    PRESETS   Flat                        │
+│+12   ┃       ┃      ┃     ┃      ┃      ┃     ┃      ┃     ┃      ┃      ┃   │
+│      ┃       ┃      ┃     ┃      ┃      ┃     ┃      ┃     ┃      ┃      ┃   │
+│  0  ███     ███    ███   ███    ███    ███   ███    ███   ███    ███    ███  │
+│      ┃       ┃      ┃     ┃      ┃      ┃     ┃      ┃     ┃      ┃      ┃   │
+│-12   ┃       ┃      ┃     ┃      ┃      ┃     ┃      ┃     ┃      ┃      ┃   │
 │      0       0      0     0      0      0     0      0     0      0      0   │
 │     PRE      60    170   310    600     1k    3k     6k   12k    14k    16k  │
 └──────────────────────────────────────────────────────────────────────────────┘
-┌ playlist · 3 ────────────────────────────────────────────────────────────────┐
-│▶ 1. Artist - Title                                                       3:42│
-│  2. Another Artist - Another Title                                       4:05│
-│  3. Some Radio Station                                                       │
-│[Add] [Dir] [URL] [Load] [Save] [Menu]                               0:00/7:47│
-└──────────────────────────────────────────────────────────────────────────────┘
+╒══════════════════════════════ PLAYLIST EDITOR ═══════════════════════════ × ═╕
+│ 1. Artist - Title                                                        3:42│
+│ 2. Another Artist - Another Title                                        4:05│
+│ 3. Some Radio Station                                                        │
+│ ADD   REM   SEL   MISC                                      0:00/7:47   LIST │
+└─ 3 tracks ───────────────────────────────────────────────────────────────────┘
 ```
+
+In a terminal the picture is in color: a dark blue body with gold title bars, black displays with green readouts, silver buttons, green lamps, and analyzer bars that run from green through yellow to red.
 
 ## Features
 
@@ -39,9 +42,10 @@ Ampline is an original program with its own name, look and themes. It is not aff
 - Reads and writes `.m3u`, `.m3u8` and `.pls` playlists.
 - Shuffle (every track once before any repeats), repeat, and manual playlist advance.
 - 10-band equalizer with preamp, built-in and user presets, per-track presets, `.eqf` import and export.
-- Spectrum analyzer with peak caps and an oscilloscope.
+- A 19-bar spectrum analyzer with peak caps, in three colorings (normal, fire, line), and an oscilloscope drawn as dots, lines or a solid shape.
+- A main menu, a visualizer options menu and playlist menus, on keys, on buttons and on the right mouse button.
 - Internet radio over http and https (MP3, AAC-LC and Ogg Vorbis streams) with live stream titles.
-- Full mouse support: buttons, sliders, playlist selection, drag to reorder, wheel.
+- Full mouse support: buttons, sliders, menus, playlist selection, drag to reorder, wheel.
 - Four color themes, a compact one-line mode, and layouts that adapt down to very small terminals.
 - Remembers the playlist, the current track, volume, equalizer and view settings between sessions.
 
@@ -97,11 +101,21 @@ You can also drop files onto the terminal window, or paste paths and addresses (
 
 ## The screen
 
-Three panes are stacked top to bottom: the main pane (status, time, title, track facts, visualizer, volume, balance, seek bar, transport buttons and mode indicators), the equalizer, and the playlist. `Tab` moves the focus between them; the focused pane has the highlighted border and receives the keys marked with its name below.
+Three panes are stacked top to bottom: the main pane, the equalizer and the playlist editor. `Tab` moves the focus between them; the focused pane has the bright title bar and border, and receives the keys marked with its name below.
+
+The main pane has a display on the left with the status symbol, the time and the visualizer under it. To its right are the title, the bitrate and sample rate, the volume and balance sliders, and the buttons that show or hide the other two panes. The seek bar runs across the pane, and under it are the transport buttons and the shuffle and repeat buttons. A button with a lamp is lit while its setting is on. The letters left of the display open the main menu (`O`), the file info (`I`) and the visualizer options (`V`).
+
+The time is dark while playback is stopped and blinks while it is paused. The grooves of the volume, balance and equalizer sliders change color with their value, from green through yellow to red.
 
 The title line scrolls when the title is longer than the pane. It also doubles as the status line: volume, balance, seek target, equalizer changes and error messages appear there for a moment.
 
-When the terminal is too small for all panes, the equalizer is hidden first, then the playlist, and finally the main pane shrinks to a one-line bar. `Ctrl+W` switches to that compact bar by choice.
+When the terminal is too small for all panes, the equalizer is hidden first, then the playlist, and finally the main pane shrinks to a one-line bar. `Ctrl+W` switches to that compact bar by choice. A narrow main pane shortens its labels and moves or drops what does not fit; everything stays reachable by key and from the main menu.
+
+## Menus
+
+The main menu (`F9`, `M` or `Alt+F`) opens files, shows and hides the panes, switches the playback options and leads to the other menus. The visualizer options (`Alt+K`) choose between the spectrum analyzer, the oscilloscope and nothing, how each is drawn, whether peaks are shown and how fast bars and peaks fall. In the playlist pane `F9` and `M` open the playlist menu instead, with every playlist command.
+
+In a menu, press the letter in front of a command, or move with the arrow keys and press `Enter`. A command with a mark in front shows a setting: it changes in place and the menu stays open. `Esc` closes the menu.
 
 ## Keys
 
@@ -155,8 +169,9 @@ Press `F1` or `?` inside the player for the complete, searchable key reference. 
 | `Ctrl+W`, `F8` | Compact mode |
 | `F5` | Visualizer: spectrum, oscilloscope or off |
 | `F7` | Toggle visualizer peaks |
+| `Alt+K` | Visualizer options |
 | `Alt+S`, `F6` | Next theme |
-| `F9`, `M` | Playlist menu |
+| `F9`, `M`, `Alt+F` | Main menu (`F9` and `M` open the playlist menu in the playlist pane) |
 | `F1`, `?` | Key reference |
 | `Ctrl+Q`, `Ctrl+C` | Quit |
 
@@ -204,6 +219,7 @@ These follow the classic numeric keypad layout.
 | `Ctrl+R`, `Alt+R` | Reverse or randomize the order |
 | `Alt+1`, `Alt+2`, `Alt+3` | Sort by title, file name or path |
 | `I` | File info for the entry under the cursor |
+| `F9`, `M` | Playlist menu |
 
 ### Equalizer pane
 
@@ -222,29 +238,36 @@ These follow the classic numeric keypad layout.
 
 ### Dialogs
 
-`Esc` closes any dialog. Lists move with the arrow keys, `PageUp`, `PageDown`, `Home` and `End`. In the file browser, `Enter` opens a folder or takes a file, `Backspace` or `Left` goes to the parent folder, `Space` marks entries, and `A` or `Ctrl+Enter` takes the marked entries (or the whole folder when nothing is marked). Text fields accept pasted text.
+`Esc` closes any dialog or menu. Lists move with the arrow keys, `PageUp`, `PageDown`, `Home` and `End`. In the file browser, `Enter` opens a folder or takes a file, `Backspace` or `Left` goes to the parent folder, `Space` marks entries, and `A` or `Ctrl+Enter` takes the marked entries (or the whole folder when nothing is marked). Text fields accept pasted text.
 
 ## Mouse
 
 | Where | Action |
 |---|---|
-| Transport buttons, `[▲]` | Click to run them (`[▲]` opens files) |
-| `SHUF`, `REP`, `EQ`, `PL` | Click to toggle shuffle, repeat, the equalizer pane, the playlist pane |
+| Transport buttons, `▲` | Click to run them (`▲` opens files) |
+| `Shift`+click, `Ctrl`+click on a transport button | Previous and next: 5 seconds back or forward, or the first or last track. Play: open files, or add an address. Stop: stop with fade-out, or stop after the current track. `▲`: add a folder, or add an address |
+| `SHUFFLE`, `REPEAT`, `EQ`, `PL` | Click to toggle shuffle, repeat, the equalizer pane, the playlist pane |
+| `O`, `I`, `V` beside the display | Main menu, file info, visualizer options |
+| Right button | The main menu; on the visualizer its options; in the playlist the playlist menu. A right click also closes a menu |
+| Title bar of the main pane | Double click, or click `▴`, for compact mode; in the compact bar double click or click `▾` to come back |
+| `×` on the equalizer or playlist title bar | Hide that pane |
 | Time display | Click to switch between elapsed and remaining time |
 | Visualizer | Click to cycle spectrum, oscilloscope, off |
 | Seek bar | Click or drag; the title line shows the target and the seek happens on release |
 | Volume and balance sliders | Click or drag. The balance snaps to the center |
 | Equalizer sliders | Click or drag; near the middle they snap to 0 dB |
 | `ON`, `AUTO`, `PRESETS` | Click to toggle or open the presets |
+| `+12`, `0`, `-12` on the equalizer scale | Set every band to that gain |
 | Playlist row | Click selects, `Ctrl`+click toggles, `Shift`+click selects a range, double click plays |
 | Selected playlist rows | Drag up or down to reorder |
-| Playlist footer buttons | Add files, add a folder, add an address, load, save, menu |
+| Playlist footer buttons | `ADD`, `REM`, `SEL`, `MISC` and `LIST` each open their part of the playlist menu |
 | Any pane | Click gives it the focus |
 | Wheel over the main pane | Volume |
 | Wheel over the seek bar or balance | Seek 5 seconds, or change the balance |
 | Wheel over the playlist | Scroll by three rows |
 | Wheel over an equalizer slider | Change it by 1 dB |
 | Dialog rows | Click selects (menu entries run at once), double click activates, the wheel scrolls |
+| Beside an open menu | Click to close it |
 
 A slider stays held until the button is released, even when the pointer leaves it. Some terminals reserve `Shift`+drag for their own text selection; use `--no-mouse` if you would rather keep the terminal's selection everywhere.
 
@@ -252,7 +275,7 @@ A slider stays held until the button is released, even when the pointer leaves i
 
 Settings and the last playlist are saved on quit in the per-user configuration folder (`%APPDATA%\ampline\config` on Windows, `~/.config/ampline` on Linux, `~/Library/Application Support/ampline` on macOS), or in the folder given with `--config-dir`.
 
-- `ampline.toml` holds the settings. Besides everything the keys change, it has a few values that are only set there: `volume_step` (percent per volume key press, default 2), `seek_step_secs` (seconds per seek key press, default 5), `fade_out_ms` (length of the fade for `Shift+V`, default 2000), `resume_position` (start the restored track where it stopped), `vis_falloff` and `peak_falloff` (`slower`, `slow`, `moderate`, `fast`, `faster`) and `mouse`.
+- `ampline.toml` holds the settings. Besides everything the keys and menus change, it has a few values that are only set there: `volume_step` (percent per volume key press, default 2), `seek_step_secs` (seconds per seek key press, default 5), `fade_out_ms` (length of the fade for `Shift+V`, default 2000), `resume_position` (start the restored track where it stopped) and `mouse`.
 - `ampline.m3u8` holds the playlist.
 
 A settings file that cannot be read is kept as `ampline.toml.bak` and defaults are used.
