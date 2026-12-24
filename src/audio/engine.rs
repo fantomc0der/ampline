@@ -106,6 +106,7 @@ impl Engine {
                         next: None,
                         draining: None,
                         pending_end: None,
+            head: None,
                         locations: HashMap::new(),
                         infos: HashMap::new(),
                     }
@@ -205,7 +206,8 @@ struct Track {
     pending_pos: usize,
     /// Position in the track of the next frame to push, at the device rate.
     next_frame: u64,
-    /// At least one block of this track has been pushed since it was opened.
+    /// At least one block of this track has been pushed since it was opened, or it
+    /// was opened past its start. A track that ends without this has no audio at all.
     produced: bool,
     eof: bool,
     /// Why decoding stopped, when it stopped because of an error.
@@ -248,6 +250,10 @@ struct Worker {
     draining: Option<TrackId>,
     /// A track whose end marker must be queued again because a seek discarded it.
     pending_end: Option<TrackId>,
+    /// The track the controller takes as the current one: the one it loaded, or the
+    /// one last reported as started. A failure of any other track is the failure of a
+    /// track that was meant to follow.
+    head: Option<TrackId>,
     locations: HashMap<TrackId, Location>,
     infos: HashMap<TrackId, TrackInfo>,
 }
@@ -309,8 +315,9 @@ impl Worker {
     fn dispatch(&mut self, message: Message) {
         match message.command {
             Command::Load { id, location, start, paused } => {
-                self.epoch = message.epoch;
+                self.adopt_epoch(message.epoch);
                 self.clear();
+                self.head = Some(id);
                 self.shared.paused.store(paused, Ordering::Relaxed);
                 self.shared.position_frames.store(self.frames_at(start), Ordering::Relaxed);
                 self.begin_open(id, location, start);
@@ -326,21 +333,28 @@ impl Worker {
             Command::Pause => self.shared.paused.store(true, Ordering::Relaxed),
             Command::Resume => self.shared.paused.store(false, Ordering::Relaxed),
             Command::Stop => {
-                self.epoch = message.epoch;
+                self.adopt_epoch(message.epoch);
                 self.clear();
                 self.shared.paused.store(false, Ordering::Relaxed);
                 self.shared.position_frames.store(0, Ordering::Relaxed);
             }
             Command::Seek(to) => {
-                self.epoch = message.epoch;
+                self.adopt_epoch(message.epoch);
                 self.seek(to);
             }
             Command::Shutdown => {}
         }
     }
 
+    /// Takes over the epoch a command was sent under. After the output was reopened the
+    /// engine may already be past it; going back would stamp audio the renderer drops.
+    fn adopt_epoch(&mut self, epoch: u32) {
+        self.epoch = newer_epoch(self.epoch, epoch);
+    }
+
     /// Forgets everything that is playing, queued or being opened.
     fn clear(&mut self) {
+        self.head = None;
         self.current = None;
         self.opening = None;
         self.next = None;
@@ -353,6 +367,12 @@ impl Worker {
 
     fn fail(&mut self, id: TrackId, message: String) {
         self.emit(Event::TrackFailed { id, message });
+        // A following track that fails after the one before it was heard to its end
+        // leaves nothing playing, and nothing else would say so.
+        let idle = self.current.is_none() && self.opening.is_none();
+        if self.head.is_some() && self.head != Some(id) && idle && self.draining.is_none() && self.pending_end.is_none() {
+            self.emit(Event::PlaybackFinished);
+        }
     }
 
     /// Starts opening a track. Files open at once; streams connect on a helper thread
@@ -418,7 +438,9 @@ impl Worker {
             pending: Vec::with_capacity(8192),
             pending_pos: 0,
             next_frame,
-            produced: false,
+            // A track opened at an offset may have nothing left to play. That is its
+            // end, not a failure.
+            produced: next_frame > 0,
             eof: false,
             error: None,
             titles,
@@ -506,6 +528,7 @@ impl Worker {
             match event {
                 RenderEvent::Started(id) => {
                     if let Some(info) = self.infos.get(&id) {
+                        self.head = Some(id);
                         self.emit(Event::TrackStarted { id, info: info.clone() });
                     }
                     // Tracks before the audible one cannot be asked for again.
@@ -582,9 +605,23 @@ impl Worker {
         let rate = self.output.sample_rate();
         if rate != self.rate {
             // Queued audio is at the old rate: decode again from where the listener was.
+            let old = self.rate;
             self.rate = rate;
             self.shared.device_rate.store(rate, Ordering::Relaxed);
             self.epoch = self.shared.epoch.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+            if let Some(track) = self.current.as_mut() {
+                match Resampler::new(track.decoder.info().sample_rate, rate) {
+                    Ok(resampler) => {
+                        track.resampler = resampler;
+                        track.pending.clear();
+                        track.pending_pos = 0;
+                        track.next_frame = rescale_frames(track.next_frame, old, rate);
+                    }
+                    Err(_) => self.current = None,
+                }
+            }
+            let frames = self.shared.position_frames.load(Ordering::Relaxed);
+            self.shared.position_frames.store(rescale_frames(frames, old, rate), Ordering::Relaxed);
             self.seek(position);
         }
     }
@@ -680,6 +717,19 @@ impl Worker {
         }
         self.open_next();
     }
+}
+
+/// The later of two epochs, which count up and may wrap around.
+fn newer_epoch(current: u32, candidate: u32) -> u32 {
+    if (candidate.wrapping_sub(current) as i32) > 0 { candidate } else { current }
+}
+
+/// A frame count at one sample rate expressed at another.
+fn rescale_frames(frames: u64, from: u32, to: u32) -> u64 {
+    if from == 0 {
+        return frames;
+    }
+    (frames as u128 * to as u128 / from as u128) as u64
 }
 
 /// Connects to a stream and probes its format.
@@ -1155,6 +1205,91 @@ mod tests {
         load(&engine, 4, &Location::Url("ftp://example.invalid/a.mp3".to_string()));
         assert!(matches!(wait_for(&events, |e| matches!(e, Event::TrackFailed { .. })), Event::TrackFailed { id: 4, .. }));
         let _ = keep.join();
+    }
+
+    #[test]
+    fn a_following_stream_that_fails_late_still_finishes_playback() {
+        // The server takes the connection and hangs up without an answer, after the
+        // track before the stream has been heard to its end.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let keep = thread::spawn(move || {
+            let socket = listener.accept();
+            thread::sleep(Duration::from_millis(400));
+            drop(socket);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let (engine, events) = engine();
+        load(&engine, 1, &fixture(dir.path(), "a.wav", 2_000));
+        engine.send(Command::SetNext(Some((2, Location::Url(format!("http://{address}/"))))));
+        let (audio, seen) = pull_until(&engine, &events, |e| *e == Event::PlaybackFinished);
+        assert_eq!(audio.len(), 2_000);
+        assert_eq!(kinds(&seen), ["started 1", "ended 1", "failed 2", "finished"]);
+        let _ = keep.join();
+
+        // The first track of a load failing is reported once, without a finish.
+        load(&engine, 3, &Location::Url("http://127.0.0.1:1/".to_string()));
+        assert!(matches!(wait_for(&events, |e| matches!(e, Event::TrackFailed { .. })), Event::TrackFailed { id: 3, .. }));
+        thread::sleep(Duration::from_millis(50));
+        assert!(events.try_recv().is_err(), "nothing follows the failure of a loaded track");
+    }
+
+    #[test]
+    fn seeking_to_the_end_of_a_fully_queued_track_ends_it_normally() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (fixture(dir.path(), "a.wav", 8_000), fixture(dir.path(), "b.wav", 3_000));
+        let length = Duration::from_secs_f64(8_000.0 / RATE as f64);
+
+        // Alone: the track ends and playback finishes, with no failure.
+        let (engine, events) = engine();
+        load(&engine, 1, &a);
+        pull(&engine, 1_000);
+        thread::sleep(Duration::from_millis(30));
+        engine.send(Command::Seek(length));
+        let (_, seen) = pull_until(&engine, &events, |e| *e == Event::PlaybackFinished);
+        assert_eq!(kinds(&seen), ["started 1", "ended 1", "finished"]);
+
+        // With a track after it: that one plays, from its first frame.
+        load(&engine, 2, &a);
+        engine.send(Command::SetNext(Some((3, b))));
+        pull(&engine, 1_000);
+        thread::sleep(Duration::from_millis(30));
+        engine.send(Command::Seek(length + Duration::from_secs(5)));
+        let (audio, seen) = pull_until(&engine, &events, |e| *e == Event::PlaybackFinished);
+        assert_eq!(kinds(&seen), ["started 2", "ended 2", "started 3", "ended 3", "finished"]);
+        assert_eq!(audio.len(), 3_000);
+        // The first few milliseconds after a seek fade in.
+        assert_eq!(audio[1_000][0], value(1_000));
+
+        // Paused: nothing moves on until playback resumes.
+        load(&engine, 4, &a);
+        pull(&engine, 1_000);
+        thread::sleep(Duration::from_millis(30));
+        while events.try_recv().is_ok() {}
+        engine.send(Command::Pause);
+        engine.send(Command::Seek(length));
+        thread::sleep(Duration::from_millis(60));
+        let mut buffer = [[0.0f32; 2]; 512];
+        engine.pull(&mut buffer);
+        thread::sleep(Duration::from_millis(30));
+        assert!(engine.shared().paused.load(Ordering::Relaxed));
+        assert!(events.try_recv().is_err(), "a paused seek to the end reports nothing yet");
+        engine.send(Command::Resume);
+        let (_, seen) = pull_until(&engine, &events, |e| *e == Event::PlaybackFinished);
+        assert_eq!(kinds(&seen), ["ended 4", "finished"]);
+    }
+
+    #[test]
+    fn epochs_only_move_forward_and_frame_counts_rescale() {
+        assert_eq!(newer_epoch(5, 6), 6);
+        assert_eq!(newer_epoch(6, 5), 6, "a command sent before the output was reopened");
+        assert_eq!(newer_epoch(6, 6), 6);
+        assert_eq!(newer_epoch(u32::MAX, 1), 1, "wrapping around");
+        assert_eq!(newer_epoch(1, u32::MAX), 1);
+        assert_eq!(rescale_frames(44_100, 44_100, 48_000), 48_000);
+        assert_eq!(rescale_frames(96_000, 48_000, 44_100), 88_200);
+        assert_eq!(rescale_frames(7, 0, 48_000), 7);
+        assert_eq!(rescale_frames(u64::MAX / 2, 1, 2), u64::MAX - 1);
     }
 
     #[test]

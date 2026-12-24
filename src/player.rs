@@ -169,14 +169,15 @@ impl Player {
                 true
             }
             PlayState::Stopped | PlayState::Playing => {
-                let index = self.playlist.current().or_else(|| self.playlist.advance(Advance::Manual));
-                match index {
-                    Some(index) => {
-                        self.start(index, false);
-                        true
-                    }
-                    None => false,
+                if self.playlist.current().is_none() {
+                    self.playlist.advance(Advance::Manual);
                 }
+                if self.playlist.current().is_none() {
+                    return false;
+                }
+                self.failures = 0;
+                self.start_current(false);
+                true
             }
         }
     }
@@ -209,6 +210,7 @@ impl Player {
         self.stale_plans.clear();
         self.planned_failed = false;
         self.detached = false;
+        self.failures = 0;
         self.pending_position = None;
     }
 
@@ -236,59 +238,63 @@ impl Player {
 
     /// Next: with repeat off on the last track, playback stops.
     pub fn next(&mut self) {
-        let index = if self.detached { self.playlist.current() } else { self.playlist.advance(Advance::Manual) };
-        match index {
-            Some(index) => self.go_to(index),
+        // After the playing entry was removed, the pointer already names what follows.
+        let found = if self.detached { self.playlist.current() } else { self.playlist.advance(Advance::Manual) };
+        match found {
+            Some(_) => self.moved(),
             None => self.stop(),
         }
     }
 
     /// Previous: always the previous track, even in the middle of one.
     pub fn previous(&mut self) {
-        if let Some(index) = self.playlist.previous() {
-            self.go_to(index);
+        if self.playlist.previous().is_some() {
+            self.moved();
         }
     }
 
     /// Moves the current track by rows (10 tracks back or forward).
     pub fn jump_tracks(&mut self, delta: isize) {
-        if let Some(index) = self.playlist.jump(delta) {
-            self.go_to(index);
+        if self.playlist.jump(delta).is_some() {
+            self.moved();
         }
     }
 
     pub fn first_track(&mut self) {
         if !self.playlist.is_empty() {
-            self.go_to(0);
+            self.playlist.set_current(Some(0));
+            self.moved();
         }
     }
 
     pub fn last_track(&mut self) {
         if let Some(last) = self.playlist.len().checked_sub(1) {
-            self.go_to(last);
+            self.playlist.set_current(Some(last));
+            self.moved();
         }
     }
 
-    /// Makes a row current. While stopped the track is only selected; otherwise it plays.
-    fn go_to(&mut self, index: usize) {
+    /// The playlist pointer was moved by the user: play the entry it names, unless
+    /// playback is stopped, in which case the entry is only selected.
+    ///
+    /// The pointer must already be where it belongs. Setting it again here would
+    /// start a fresh shuffle order on every step.
+    fn moved(&mut self) {
+        self.failures = 0;
         if self.state == PlayState::Stopped {
-            self.playlist.set_current(Some(index));
             self.detached = false;
         } else {
-            self.start(index, false);
+            self.start_current(false);
         }
     }
 
     /// Plays a playlist row now, whatever the state.
     pub fn play_index(&mut self, index: usize) {
         if index < self.playlist.len() {
-            self.start(index, false);
+            self.playlist.set_current(Some(index));
+            self.failures = 0;
+            self.start_current(false);
         }
-    }
-
-    fn start(&mut self, index: usize, paused: bool) {
-        self.playlist.set_current(Some(index));
-        self.start_current(paused);
     }
 
     /// Hands the current playlist entry to the engine.
@@ -647,8 +653,8 @@ impl Player {
         let range = self.playlist.add(entries);
         self.request_tags(range.clone());
         if replace {
-            self.failures = 0;
-            self.start(0, false);
+            self.playlist.set_current(Some(0));
+            self.start_current(false);
         } else {
             if self.playlist.current().is_none() && self.state == PlayState::Stopped && count > 0 {
                 self.playlist.set_current(Some(0));
@@ -899,7 +905,7 @@ impl Player {
         match next {
             Some(_) if failed => self.skip_unplayable(),
             // The plan did not reach the engine before the audio ran out: start it now.
-            Some(index) => self.start(index, false),
+            Some(_) => self.start_current(false),
             None => self.stop(),
         }
     }
@@ -927,11 +933,7 @@ impl Player {
             return;
         }
         match self.playlist.advance(Advance::Manual) {
-            Some(index) => {
-                let failures = self.failures;
-                self.start(index, false);
-                self.failures = failures;
-            }
+            Some(_) => self.start_current(false),
             None => self.stop(),
         }
     }
@@ -1363,6 +1365,95 @@ mod tests {
         assert_eq!(heard, vec![0, 1, 2, 3, 4], "every track once before any repeats");
         run(p, "stopped after the shuffled pass", |p| p.state() == PlayState::Stopped);
         assert!(!p.toggle_shuffle());
+    }
+
+    #[test]
+    fn next_and_previous_walk_one_shuffle_order() {
+        let mut rig = rig(6);
+        let p = &mut rig.player;
+        p.toggle_shuffle();
+        p.play_index(2);
+        let mut walk = vec![2];
+        for _ in 0..5 {
+            p.next();
+            walk.push(current(p).unwrap());
+        }
+        let mut sorted = walk.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, vec![0, 1, 2, 3, 4, 5], "Next visits every track once: {walk:?}");
+        // Previous retraces the same order and stays on its first entry.
+        for step in (0..5).rev() {
+            p.previous();
+            assert_eq!(current(p), Some(walk[step]), "back to step {step} of {walk:?}");
+        }
+        p.previous();
+        assert_eq!(current(p), Some(2));
+        // Forward again follows the same order, and Play does not reshuffle either.
+        p.next();
+        assert_eq!(current(p), Some(walk[1]));
+        p.play();
+        p.next();
+        assert_eq!(current(p), Some(walk[2]));
+        // The same holds while stopped, where the tracks are only selected.
+        p.stop();
+        p.next();
+        assert_eq!((current(p), p.state()), (Some(walk[3]), PlayState::Stopped));
+        p.previous();
+        assert_eq!(current(p), Some(walk[2]));
+        // With repeat off the walk ends after the last entry.
+        for _ in 0..3 {
+            p.next();
+        }
+        assert_eq!(current(p), Some(walk[5]));
+        p.play();
+        p.next();
+        assert_eq!(p.state(), PlayState::Stopped, "the end of the shuffled list stops playback");
+    }
+
+    #[test]
+    fn a_failed_pass_does_not_count_against_the_next_attempt() {
+        let dir = tempfile::tempdir().unwrap();
+        let (engine, events) = Engine::start(OutputKind::Manual { sample_rate: RATE }).unwrap();
+        let mut p = Player::new(engine, events, Config::default());
+        let bad = dir.path().join("bad.mp3");
+        std::fs::write(&bad, "not audio").unwrap();
+        p.add_locations(vec![Location::File(bad), track(dir.path(), "good.wav", TRACK)], false);
+        // One failure, then the user stops: the count starts over.
+        p.play();
+        run(&mut p, "skipped to the good track", |p| current(p) == Some(1) && started(p));
+        p.stop();
+        while p.take_notice().is_some() {}
+        p.play_index(0);
+        run(&mut p, "skipped to the good track again", |p| current(p) == Some(1) && started(p));
+        assert_eq!(p.state(), PlayState::Playing);
+        let mut notices = Vec::new();
+        while let Some(notice) = p.take_notice() {
+            notices.push(notice);
+        }
+        assert_eq!(notices.len(), 1, "only the unplayable file is reported: {notices:?}");
+    }
+
+    #[test]
+    fn a_following_stream_that_fails_after_the_track_ended_is_skipped() {
+        // The server hangs up without answering, after the track before it has ended.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let keep = thread::spawn(move || {
+            let socket = listener.accept();
+            thread::sleep(Duration::from_millis(400));
+            drop(socket);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let (engine, events) = Engine::start(OutputKind::Manual { sample_rate: RATE }).unwrap();
+        let mut p = Player::new(engine, events, Config::default());
+        p.add_locations(
+            vec![track(dir.path(), "a.wav", 2_000), Location::Url(format!("http://{address}/")), track(dir.path(), "c.wav", TRACK)],
+            false,
+        );
+        p.play();
+        run(&mut p, "the track after the dead stream", |p| current(p) == Some(2) && started(p));
+        run(&mut p, "the end of the list", |p| p.state() == PlayState::Stopped);
+        let _ = keep.join();
     }
 
     #[test]

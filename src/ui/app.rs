@@ -3,6 +3,7 @@
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -95,6 +96,8 @@ pub struct App {
     /// Where a held seek bar points. The seek happens on release.
     seek_target: Option<f32>,
     last_click: Option<(Instant, u16, u16)>,
+    /// The theme to save when the one in use was only given on the command line.
+    saved_theme: Option<String>,
     quit: bool,
 }
 
@@ -147,6 +150,7 @@ impl App {
             drag: None,
             seek_target: None,
             last_click: None,
+            saved_theme: None,
             quit: false,
         };
         app.preset_name = app.player.matching_preset();
@@ -190,9 +194,15 @@ impl App {
         if self.player.state() == PlayState::Playing { FRAME_PLAYING } else { FRAME_IDLE }
     }
 
-    /// Saves the settings and the playlist.
+    /// Saves the settings and the playlist. A theme given on the command line is for
+    /// the session only, unless the user picked a theme after that.
     pub fn save(&mut self) -> anyhow::Result<()> {
-        self.player.save_session(&self.config_dir)
+        let session = self.saved_theme.clone().map(|saved| std::mem::replace(&mut self.player.config.theme, saved));
+        let result = self.player.save_session(&self.config_dir);
+        if let Some(theme) = session {
+            self.player.config.theme = theme;
+        }
+        result
     }
 
     fn say(&mut self, text: impl Into<String>, now: Instant) {
@@ -845,6 +855,7 @@ impl App {
             Action::NextTheme => {
                 let name = theme::next_name(&self.player.config.theme);
                 self.player.config.theme = name.to_string();
+                self.saved_theme = None;
                 self.theme = theme::by_name(name);
                 self.say(format!("Theme: {name}"), now);
             }
@@ -1098,6 +1109,7 @@ pub fn start(args: &Args, output: Option<OutputKind>) -> anyhow::Result<App> {
     }
     let dir = Config::dir(args.config_dir.as_deref());
     let (mut config, note) = Config::load(&dir);
+    let saved_theme = args.theme.as_ref().map(|_| config.theme.clone());
     if let Some(name) = &args.theme {
         config.theme = theme::by_name(name).name.to_string();
     }
@@ -1134,7 +1146,9 @@ pub fn start(args: &Args, output: Option<OutputKind>) -> anyhow::Result<App> {
     for notice in notices {
         player.notice(notice);
     }
-    Ok(App::new(player, dir))
+    let mut app = App::new(player, dir);
+    app.saved_theme = saved_theme;
+    Ok(app)
 }
 
 /// Gives the terminal's mouse and paste handling back. Each mode is released on its
@@ -1144,16 +1158,37 @@ fn leave_modes(out: &mut impl Write) {
     let _ = execute!(out, DisableMouseCapture);
 }
 
+/// The message of the last panic on a thread other than the one that runs the screen.
+static BACKGROUND_PANIC: Mutex<Option<String>> = Mutex::new(None);
+
+fn note_background_panic(message: String) {
+    if let Ok(mut slot) = BACKGROUND_PANIC.lock() {
+        *slot = Some(message);
+    }
+}
+
+fn background_panic() -> Option<String> {
+    BACKGROUND_PANIC.lock().ok().and_then(|slot| slot.clone())
+}
+
 /// Runs the player in the terminal until the user quits.
 pub fn run(args: &Args) -> anyhow::Result<()> {
     let mut app = start(args, None)?;
     let mouse = app.player.config.mouse && !args.no_mouse;
     let mut terminal = ratatui::try_init().context("cannot set up the terminal (is this an interactive terminal?)")?;
     // ratatui's own hook restores the screen; ours runs first and releases the mouse.
+    // A panic on another thread must not touch the terminal while the screen is still
+    // being drawn: tag reading recovers from its panics, and when the audio engine dies
+    // the event loop notices and leaves in the normal way.
+    let screen_thread = std::thread::current().id();
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        leave_modes(&mut io::stdout());
-        previous(info);
+        if std::thread::current().id() == screen_thread {
+            leave_modes(&mut io::stdout());
+            previous(info);
+        } else {
+            note_background_panic(info.to_string());
+        }
     }));
 
     let result = (|| -> anyhow::Result<()> {
@@ -1183,7 +1218,10 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> anyhow::Result<(
         if app.should_quit() {
             return Ok(());
         }
-        anyhow::ensure!(!app.player.engine_lost(), "the audio engine stopped unexpectedly");
+        if app.player.engine_lost() {
+            let detail = background_panic().map(|panic| format!(": {panic}")).unwrap_or_default();
+            anyhow::bail!("the audio engine stopped unexpectedly{detail}");
+        }
         let deadline = now + app.frame_time();
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -1965,11 +2003,21 @@ mod tests {
         app.save().unwrap();
         drop(app);
 
-        // The next start restores the playlist, stopped. With --enqueue, items are appended.
+        // The next start restores the playlist, stopped. The theme from the command
+        // line was for that session only, unless the user then picks one in the player.
         let app = start(&args(config.path(), &[]), manual).unwrap();
         assert_eq!((app.player.playlist.len(), app.player.state()), (1, PlayState::Stopped));
-        assert_eq!(app.player.config.theme, "ice");
+        assert_eq!(app.player.config.theme, "classic");
         drop(app);
+        let mut app = start(&args(config.path(), &["--theme".as_ref(), "ice".as_ref()]), manual).unwrap();
+        app.execute(Action::NextTheme, Instant::now());
+        assert_eq!(app.player.config.theme, "mono");
+        app.save().unwrap();
+        drop(app);
+        app = start(&args(config.path(), &[]), manual).unwrap();
+        assert_eq!(app.player.config.theme, "mono");
+        drop(app);
+        // With --enqueue, items are appended.
         let app = start(&args(config.path(), &["-e".as_ref(), b.as_os_str(), "http://radio.example/x".as_ref()]), manual).unwrap();
         assert_eq!((app.player.playlist.len(), app.player.state()), (3, PlayState::Stopped));
         drop(app);
@@ -1993,6 +2041,13 @@ mod tests {
             assert!(begun.elapsed() < Duration::from_secs(10), "the null output never played");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn the_last_background_panic_is_kept_for_the_exit_message() {
+        note_background_panic("first".to_string());
+        note_background_panic("second".to_string());
+        assert_eq!(background_panic().as_deref(), Some("second"));
     }
 
     #[test]
