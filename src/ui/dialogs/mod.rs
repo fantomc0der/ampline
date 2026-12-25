@@ -259,7 +259,7 @@ mod tests {
     use crate::ui::hit::Target;
     use crate::ui::theme;
 
-    const KINDS: [DialogKind; 14] = [
+    const KINDS: [DialogKind; 15] = [
         DialogKind::OpenFiles,
         DialogKind::AddFiles,
         DialogKind::AddFolder,
@@ -274,6 +274,7 @@ mod tests {
         DialogKind::Menu(MenuKind::Visualizer),
         DialogKind::Menu(MenuKind::Playlist),
         DialogKind::Help,
+        DialogKind::SpotifyPlaylists,
     ];
 
     fn state(dir: &Path) -> State {
@@ -287,6 +288,7 @@ mod tests {
         s.help = vec![HelpRow { section: "Playback", keys: "Z".into(), description: "Previous" }];
         s.info = vec![("Title".into(), "one".into())];
         s.duration = Some(Duration::from_secs(100));
+        s.spotify = Stage::Playlists(Vec::new());
         s
     }
 

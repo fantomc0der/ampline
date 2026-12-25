@@ -269,6 +269,9 @@ pub struct Playing {
     pub uri: Option<String>,
     pub playing: bool,
     pub progress: Duration,
+    /// Length of that track as the device plays it, which can differ a little from
+    /// the length the playlist gave.
+    pub duration: Option<Duration>,
     pub device_id: Option<String>,
     pub device_name: String,
     /// The device's volume in percent, or `None` when it cannot be set from outside.
