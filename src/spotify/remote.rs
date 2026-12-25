@@ -63,7 +63,7 @@ const RETRY: Duration = Duration::from_secs(2);
 const GIVE_UP: Duration = Duration::from_secs(15);
 /// The volume is sent when the slider has rested this long.
 const VOLUME_DELAY: Duration = Duration::from_millis(300);
-/// A gap this long between two looks at the time means the computer slept.
+/// Waking this long after the time planned means the computer slept.
 const SLEEP_GAP: Duration = Duration::from_secs(10);
 /// The longest wait Spotify may ask for that a listing sits out.
 const MAX_WAIT: Duration = Duration::from_secs(30);
@@ -221,7 +221,8 @@ pub struct Remote {
     volume_settle: Option<Instant>,
     /// Whether the user was told that this device's volume cannot be set.
     fixed_volume_told: bool,
-    last_tick: Option<Instant>,
+    /// When the next thing is due, as far as was known after the last call.
+    wake_by: Option<Instant>,
 }
 
 impl Remote {
@@ -241,7 +242,7 @@ impl Remote {
             volume: None,
             volume_settle: None,
             fixed_volume_told: false,
-            last_tick: None,
+            wake_by: None,
         }
     }
 
@@ -256,21 +257,23 @@ impl Remote {
             Request::SignIn { client_id } => self.sign_in(&client_id),
             Request::Cancel => self.cancel(),
             Request::Import { id, name } => self.import(id, name),
-            Request::SignOut => self.sign_out(now),
+            Request::SignOut => self.sign_out(),
             Request::Load { id, uri, start, paused, duration } => self.load(id, uri, start, paused, duration, now),
             Request::Pause => self.pause(now),
             Request::Resume => self.resume(now),
-            Request::Stop | Request::Shutdown => self.stop(now),
+            Request::Stop | Request::Shutdown => self.stop(),
             Request::Seek(position) => self.seek(position, now),
             Request::Volume(percent) => self.volume = Some((percent.min(100), now + VOLUME_DELAY)),
         }
+        self.wake_by = self.wait(now).map(|wait| now + wait);
     }
 
     /// Does what is due at `now`: one page of a listing, a volume that has rested,
     /// a report from the device, the end of the track.
     pub fn tick(&mut self, now: Instant) {
-        let slept = self.last_tick.is_some_and(|last| now.saturating_duration_since(last) > SLEEP_GAP);
-        self.last_tick = Some(now);
+        // Long waits are planned, between two reports for one. Only waking long after
+        // the time planned means that the computer slept.
+        let slept = self.wake_by.is_some_and(|by| now.saturating_duration_since(by) > SLEEP_GAP);
         if slept && let Some(track) = &mut self.track {
             // Anything may have happened meanwhile: ask before acting on the clock.
             track.seen = None;
@@ -282,6 +285,7 @@ impl Remote {
         self.step_library(now);
         self.step_volume(now);
         self.step_playback(now);
+        self.wake_by = self.wait(now).map(|wait| now + wait);
     }
 
     /// How long the worker may sleep when no request arrives, or `None` when
@@ -376,11 +380,16 @@ impl Remote {
         self.library = Library::Importing { id, name, offset: 0, tracks: Vec::new(), skipped: 0 };
     }
 
-    fn sign_out(&mut self, now: Instant) {
+    fn sign_out(&mut self) {
         if matches!(self.library, Library::SigningIn) {
             self.api.cancel_sign_in();
         }
-        self.stop(now);
+        // The player is told that its track is over, or it would go on showing it.
+        let playing = self.track.as_ref().map(|track| track.id);
+        self.stop();
+        if let Some(id) = playing {
+            self.out.push(Update::Halted { id, message: "Signed out of Spotify".to_string() });
+        }
         self.api.sign_out();
         self.playlists.clear();
         self.device = None;
@@ -634,7 +643,7 @@ impl Remote {
         }
         // Playing the track from here, and not just "resume", so that the device
         // plays this track whatever it holds by now.
-        let before = if track.shown.is_some() { None } else { self.last_item.clone() };
+        let before = self.last_item.clone();
         self.start(self.clock.at(now), before, now);
     }
 
@@ -660,7 +669,7 @@ impl Remote {
     }
 
     /// Forgets the track, and silences the device if it may be playing it.
-    fn stop(&mut self, now: Instant) {
+    fn stop(&mut self) {
         if let Some(track) = self.track.take()
             && track.on_device()
         {
@@ -671,7 +680,6 @@ impl Remote {
         self.clock.set(Duration::ZERO, None);
         self.next_poll = None;
         self.volume = None;
-        self.last_tick = Some(now);
     }
 
     fn step_volume(&mut self, now: Instant) {
@@ -769,9 +777,17 @@ impl Remote {
             let ours = report.as_ref().is_some_and(|report| match &report.uri {
                 None => false,
                 Some(uri) if *uri == track.uri || track.shown.as_ref() == Some(uri) => true,
-                // Another address, new since the command and just begun, is another
-                // release of the same recording.
-                Some(uri) => report.playing && before.as_ref() != Some(uri) && report.progress <= *from + elapsed + START_SLACK,
+                // Another address is another release of the same recording, when
+                // none is known for this track yet, it is new since the command, and
+                // it plays where the command said to start. Anything else is what
+                // the device held before.
+                Some(uri) => {
+                    track.shown.is_none()
+                        && report.playing
+                        && before.as_ref() != Some(uri)
+                        && report.progress + START_SLACK >= *from
+                        && report.progress <= *from + elapsed + START_SLACK
+                }
             });
             if !ours {
                 self.last_item = item;
@@ -1336,12 +1352,12 @@ mod tests {
             self.remote.take_updates()
         }
 
-        /// Moves the time on in steps no longer than a sleep would be noticed.
+        /// Moves the time on as the worker would: from one thing that is due to the next.
         fn pass(&mut self, ms: u64) -> Vec<Update> {
             let mut updates = Vec::new();
             let end = self.now + Duration::from_millis(ms);
             while self.now < end {
-                let step = self.remote.wait(self.now).unwrap_or(Duration::from_secs(5)).clamp(MIN_WAIT, Duration::from_secs(5));
+                let step = self.remote.wait(self.now).unwrap_or(Duration::from_secs(5)).max(MIN_WAIT);
                 self.now = (self.now + step).min(end);
                 self.fake.script().now = Some(self.now);
                 self.remote.tick(self.now);
@@ -1977,6 +1993,62 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_track_plays_through_on_the_planned_waits_alone() {
+        let mut rig = Rig::new();
+        rig.playing(1, A);
+        let ended = rig.pass(LENGTH.as_millis() as u64);
+        assert_eq!(ended, [Update::Ended { id: 1 }], "the long waits between reports are not taken for a sleep");
+        assert_eq!(rig.position_ms(), 199_800);
+        let polls = rig.fake.calls().iter().filter(|call| *call == "playing").count();
+        assert!((12..=16).contains(&polls), "{polls} reports were asked for");
+
+        // Reports that fail shortly before the end change nothing about that: the
+        // device is asked again, and has finished two seconds early.
+        let mut rig = Rig::new();
+        rig.playing(1, A);
+        rig.send(Request::Seek(Duration::from_secs(180)));
+        rig.pass(13_900);
+        let down = || Err(ApiError::Network("x".into()));
+        rig.fake.script().playing = VecDeque::from([down(), down(), Ok(shows(A, false, 0))]);
+        assert_eq!(rig.pass(4500), [Update::Ended { id: 1 }], "a device that finished is not taken for one that was paused");
+        assert_eq!(rig.position_ms(), 198_000);
+    }
+
+    #[test]
+    fn what_the_device_played_meanwhile_is_not_taken_for_the_resumed_track() {
+        let mut rig = Rig::new();
+        rig.playing(1, A);
+        rig.pass(105_000);
+        rig.send(Request::Pause);
+        rig.after(1000);
+        // The user plays another song in the Spotify app, then resumes in Ampline.
+        // The first report still shows that song.
+        rig.send(Request::Resume);
+        rig.fake.report(shows(OTHER, true, 30_000));
+        assert_eq!(rig.after(1500), []);
+        assert_eq!(rig.after(1500), []);
+        rig.fake.agree(A, &rig.clock);
+        let started = rig.pass(1500);
+        assert_eq!(started, [Update::Started { id: 1, device: "Desk".into(), volume: Some(70) }]);
+        assert_eq!(rig.pass(30_000), [], "and the track is not given up for the song before");
+
+        // The same on a track that plays as another release: its address is known.
+        let mut rig = Rig::new();
+        rig.load(1, A);
+        rig.fake.report(shows(B, true, 1400));
+        assert!(matches!(rig.after(1500).first(), Some(Update::Started { id: 1, .. })));
+        rig.fake.report(shows(B, true, 50_000));
+        rig.pass(50_000);
+        rig.send(Request::Pause);
+        rig.after(1000);
+        rig.send(Request::Resume);
+        rig.fake.report(shows(OTHER, true, rig.position_ms() as u64 + 500));
+        assert_eq!(rig.after(1500), [], "a third address is not a release of this track, wherever it plays");
+        rig.fake.report(shows(B, true, rig.position_ms() as u64));
+        assert!(matches!(rig.after(1500).first(), Some(Update::Started { id: 1, .. })));
+    }
+
+    #[test]
     fn the_same_track_twice_in_a_row_starts_again() {
         let mut rig = Rig::new();
         rig.playing(1, A);
@@ -2046,7 +2118,14 @@ mod tests {
         let mut rig = Rig::new();
         rig.playing(1, A);
         let out = rig.send(Request::SignOut);
-        assert_eq!(out, [Update::Stage(Stage::SignedOut { client_id: Some("c".repeat(32)), error: None })]);
+        assert_eq!(
+            out,
+            [
+                Update::Halted { id: 1, message: "Signed out of Spotify".into() },
+                Update::Stage(Stage::SignedOut { client_id: Some("c".repeat(32)), error: None })
+            ],
+            "the player is told that its track is over"
+        );
         assert_eq!(rig.fake.calls(), ["pause pc", "sign out"]);
         assert_eq!(rig.pass(30_000), []);
 
