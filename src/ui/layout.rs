@@ -11,9 +11,9 @@ pub enum Pane {
 }
 
 /// Rows of the main pane at its shortest, borders included.
-pub const MAIN_HEIGHT: u16 = 8;
+pub const MAIN_HEIGHT: u16 = 9;
 /// Rows of the main pane when there is room for the taller visualizer.
-pub const MAIN_TALL: u16 = 9;
+pub const MAIN_TALL: u16 = 10;
 /// Rows the equalizer pane needs, borders included.
 pub const EQ_HEIGHT: u16 = 10;
 /// Fewest rows worth giving the playlist pane, borders included.
@@ -124,33 +124,36 @@ mod tests {
     #[test]
     fn the_equalizer_gives_way_to_the_playlist_at_24_rows() {
         let layout = Layout::compute(area(80, 24), true, true, false);
-        assert_eq!(layout.equalizer, Some(Rect::new(0, 8, 80, EQ_HEIGHT)));
-        assert_eq!(layout.playlist, Some(Rect::new(0, 18, 80, 6)));
+        assert_eq!(layout.equalizer, Some(Rect::new(0, MAIN_HEIGHT, 80, EQ_HEIGHT)));
+        assert_eq!(layout.playlist, Some(Rect::new(0, MAIN_HEIGHT + EQ_HEIGHT, 80, PLAYLIST_MIN_HEIGHT)));
 
-        let layout = Layout::compute(area(80, 20), true, true, false);
+        let layout = Layout::compute(area(80, 23), true, true, false);
         assert_eq!(layout.equalizer, None);
-        assert_eq!(layout.playlist, Some(Rect::new(0, 9, 80, 11)));
+        assert_eq!(layout.playlist, Some(Rect::new(0, MAIN_TALL, 80, 23 - MAIN_TALL)));
 
         let layout = Layout::compute(area(80, 20), true, false, false);
-        assert_eq!(layout.equalizer, Some(Rect::new(0, 9, 80, EQ_HEIGHT)));
+        assert_eq!(layout.equalizer, Some(Rect::new(0, MAIN_TALL, 80, EQ_HEIGHT)));
         assert_eq!(layout.playlist, None);
     }
 
     #[test]
     fn the_main_pane_is_tall_only_when_that_costs_nothing() {
         let main = |h: u16, eq: bool, pl: bool| Layout::compute(area(80, h), eq, pl, false).main.height;
-        // At 24 rows the taller pane would squeeze the playlist to its minimum.
+        // At 24 rows the taller pane would cost the equalizer its place, and at 25 it
+        // would squeeze the playlist to its minimum.
         assert_eq!(main(24, true, true), MAIN_HEIGHT);
-        assert_eq!(main(25, true, true), MAIN_TALL);
-        // At 18 rows it would cost the equalizer its place.
-        assert_eq!(main(18, true, false), MAIN_HEIGHT);
-        assert_eq!(main(19, true, false), MAIN_TALL);
-        // At 13 rows it would cost the playlist its place.
-        assert_eq!(main(13, false, true), MAIN_HEIGHT);
+        assert_eq!(main(25, true, true), MAIN_HEIGHT);
+        assert_eq!(main(26, true, true), MAIN_TALL);
+        // At 19 rows it would cost the equalizer its place.
+        assert_eq!(main(19, true, false), MAIN_HEIGHT);
+        assert_eq!(main(20, true, false), MAIN_TALL);
+        // At 14 rows it would cost the playlist its place.
         assert_eq!(main(14, false, true), MAIN_HEIGHT);
-        assert_eq!(main(15, false, true), MAIN_TALL);
-        assert_eq!(main(8, false, false), MAIN_HEIGHT);
-        assert_eq!(main(9, false, false), MAIN_TALL);
+        assert_eq!(main(15, false, true), MAIN_HEIGHT);
+        assert_eq!(main(16, false, true), MAIN_TALL);
+        assert_eq!(main(9, false, false), MAIN_HEIGHT);
+        assert_eq!(main(10, false, false), MAIN_TALL);
+        assert_eq!(main(8, false, false), 1, "too short for the pane: the compact bar");
     }
 
     #[test]
@@ -158,7 +161,7 @@ mod tests {
         let layout = Layout::compute(area(80, 40), false, false, false);
         assert_eq!(layout.visible(), vec![Pane::Main]);
         let layout = Layout::compute(area(80, 40), false, true, false);
-        assert_eq!(layout.playlist, Some(Rect::new(0, 9, 80, 31)));
+        assert_eq!(layout.playlist, Some(Rect::new(0, MAIN_TALL, 80, 40 - MAIN_TALL)));
     }
 
     #[test]

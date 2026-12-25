@@ -1589,6 +1589,38 @@ mod tests {
     }
 
     #[test]
+    fn a_dialog_shows_nothing_of_the_panes_under_it() {
+        // An equalizer thumb between two rows is drawn in reverse video and the entry
+        // being played in bold. A dialog drawn over either must look as it does over
+        // anything else, down to the last attribute of every cell.
+        let frame = |uneven: bool, kind: DialogKind| {
+            let mut rig = rig(12);
+            rig.app.player.playlist.set_current(Some(if uneven { 5 } else { 0 }));
+            for band in 0..EQ_BANDS {
+                let db = if uneven { band as f32 - 4.5 } else { 0.0 };
+                rig.app.execute(Action::EqSetBand(band, db), rig.t);
+            }
+            rig.screen(80, 30);
+            rig.app.execute(Action::OpenDialog(kind), rig.t);
+            let mut buf = Buffer::empty(Rect::new(0, 0, 80, 30));
+            let full = buf.area;
+            rig.app.tick(rig.t);
+            rig.app.draw(&mut buf, full, rig.t);
+            let dialog = rig.area(Target::Dialog);
+            let cells: Vec<_> = dialog.positions().map(|at| (at, buf[at].clone())).collect();
+            (dialog, cells)
+        };
+        for kind in [DialogKind::Help, DialogKind::Menu(MenuKind::Playlist), DialogKind::Menu(MenuKind::Visualizer)] {
+            let ((area, over_plain), (same_area, over_uneven)) = (frame(false, kind), frame(true, kind));
+            assert_eq!(area, same_area);
+            assert!(area.width > 20 && area.height > 10, "{kind:?} covers part of the panes: {area:?}");
+            for ((at, plain), (_, uneven)) in over_plain.iter().zip(&over_uneven) {
+                assert_eq!(plain, uneven, "{kind:?} at {at:?}");
+            }
+        }
+    }
+
+    #[test]
     fn the_main_pane_shows_the_state_of_the_player() {
         let mut rig = rig(4);
         /// Lit segments of the time on the first row of the display.
@@ -1608,15 +1640,15 @@ mod tests {
         let rows = rig.screen(80, 30);
         assert!(rows[1].starts_with("│O  ▶ "), "{}", rows[1]);
         assert!(rows[1].contains("1. 1 (0:03)"));
-        assert!(rows[1].contains("┏━━┓ ┏━━┓ ▪ ┏━━┓    ┃"), "00:01 in segment digits: {}", rows[1]);
+        assert!(rows[1].contains("┏━━┓ ┏━━┓ ▪ ┏━━┓    ╻"), "00:01 in segment digits: {}", rows[1]);
         assert!(rows[3].contains("256  kbps") && rows[3].contains("8  kHz") && rows[3].contains("stereo"), "{}", rows[3]);
         assert!(rows[5].contains("VOL") && rows[5].contains("BAL") && rows[5].contains("EQ") && rows[5].contains("PL"));
         let display: String = rows[5].chars().take(42).collect();
         assert!(display.chars().any(|c| "▁▂▃▄▅▆▇█".contains(c)), "spectrum bars: {display}");
-        assert!(rows[6].contains("█"), "seek bar: {}", rows[6]);
-        assert!(rows[7].contains("SHUFFLE") && rows[7].contains("REPEAT"));
-        assert!(rows[20].starts_with("│ 1. 1 "), "the first entry: {}", rows[20]);
-        assert!(rows[20].ends_with("0:03│"));
+        assert!(rows[6].contains("▄") && rows[7].contains("▀"), "seek bar: {}\n{}", rows[6], rows[7]);
+        assert!(rows[8].contains("SHUFFLE") && rows[8].contains("REPEAT"));
+        assert!(rows[21].starts_with("│ 1. 1 "), "the first entry: {}", rows[21]);
+        assert!(rows[21].ends_with("0:03 │"));
         assert!(rows[28].contains("/0:12"), "total time in the footer: {}", rows[28]);
 
         rig.press(KeyCode::Char('c'));
@@ -1802,8 +1834,8 @@ mod tests {
             .map(|n| crate::playlist::model::Entry::new(Location::File(file.clone()), format!("Song {n}"), Some(Duration::from_secs(61))))
             .collect();
         rig.app.player.playlist.add(entries);
-        // 80x31 leaves the playlist twelve rows: nine of them entries.
-        rig.screen(80, 31);
+        // 80x33 leaves the playlist thirteen rows: nine of them entries.
+        rig.screen(80, 33);
         let rows = rig.app.playlist_rows();
         assert_eq!(rows, 9);
         rig.click_on(Target::Pane(Pane::Playlist));
@@ -1813,7 +1845,7 @@ mod tests {
 
         for step in 1..=20 {
             rig.press(KeyCode::Down);
-            rig.screen(80, 31);
+            rig.screen(80, 33);
             assert_eq!(cursor(&rig), step);
             assert!(rig.app.scroll() <= step && step < rig.app.scroll() + rows, "cursor on screen at {step}");
         }
@@ -1822,14 +1854,14 @@ mod tests {
         rig.key(KeyCode::Up, KeyModifiers::SHIFT);
         rig.key(KeyCode::Up, KeyModifiers::SHIFT);
         assert_eq!(selected(&rig), vec![18, 19, 20]);
-        assert!(rig.text(80, 31).contains("3:03/40:40"), "selected and total time in the footer");
+        assert!(rig.text(80, 33).contains("3:03/40:40"), "selected and total time in the footer");
         rig.press(KeyCode::PageUp);
         assert_eq!(cursor(&rig), 10);
         rig.press(KeyCode::End);
-        rig.screen(80, 31);
+        rig.screen(80, 33);
         assert_eq!((cursor(&rig), rig.app.scroll()), (39, 31));
         rig.press(KeyCode::Home);
-        rig.screen(80, 31);
+        rig.screen(80, 33);
         assert_eq!((cursor(&rig), rig.app.scroll()), (0, 0));
         rig.press(KeyCode::Up);
         assert_eq!(cursor(&rig), 0);
@@ -1837,17 +1869,17 @@ mod tests {
         // The wheel scrolls the view without moving the cursor.
         let row = rig.area(Target::PlaylistRow(2));
         rig.mouse(MouseEventKind::ScrollDown, row.x, row.y, KeyModifiers::NONE);
-        rig.screen(80, 31);
+        rig.screen(80, 33);
         assert_eq!((cursor(&rig), rig.app.scroll()), (0, 3));
         for _ in 0..30 {
             rig.mouse(MouseEventKind::ScrollDown, row.x, row.y, KeyModifiers::NONE);
         }
-        rig.screen(80, 31);
+        rig.screen(80, 33);
         assert_eq!(rig.app.scroll(), 31, "never past the end");
         for _ in 0..30 {
             rig.mouse(MouseEventKind::ScrollUp, row.x, row.y, KeyModifiers::NONE);
         }
-        rig.screen(80, 31);
+        rig.screen(80, 33);
         assert_eq!(rig.app.scroll(), 0);
 
         // Click selects, Ctrl+click toggles, Shift+click selects a range.
@@ -1881,7 +1913,7 @@ mod tests {
         assert_eq!(selected(&rig), vec![5]);
 
         // A double click plays the row.
-        rig.screen(80, 31);
+        rig.screen(80, 33);
         let r2 = at(&rig, 2);
         rig.advance(Duration::from_secs(1));
         rig.down(r2.x, r2.y);
@@ -1891,11 +1923,11 @@ mod tests {
         rig.down(r2.x, r2.y);
         assert_eq!(rig.app.player.state(), PlayState::Playing);
         assert_eq!(rig.app.player.playlist.current(), Some(2));
-        let text = rig.screen(80, 31);
+        let text = rig.screen(80, 33);
         assert!(text.iter().any(|row| row.contains(" 3. Song 3 ") && row.contains("1:01")), "index, title and time:\n{}", text.join("\n"));
         // The entry being played is told by its color.
         let playing = at(&rig, 2);
-        let mut buf = Buffer::empty(Rect::new(0, 0, 80, 31));
+        let mut buf = Buffer::empty(Rect::new(0, 0, 80, 33));
         let full = buf.area;
         rig.app.draw(&mut buf, full, rig.t);
         assert_eq!(buf[(playing.x + 4, playing.y)].fg, theme::by_name("classic").current);
@@ -1915,11 +1947,11 @@ mod tests {
         assert_eq!(selected(&rig).len(), 39);
 
         // Each footer button opens its menu right above itself.
-        rig.screen(80, 31);
+        rig.screen(80, 33);
         let button = rig.area(Target::PlaylistButton(2));
         rig.click_on(Target::PlaylistButton(2));
         assert_eq!(rig.app.dialog(), Some(DialogKind::Menu(MenuKind::Select)));
-        rig.screen(80, 31);
+        rig.screen(80, 33);
         let menu = rig.area(Target::Dialog);
         assert_eq!((menu.x, menu.bottom()), (button.x, button.y));
         rig.press(KeyCode::Char('n'));

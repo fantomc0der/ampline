@@ -4,7 +4,7 @@ A classic-style music player for the terminal, written in Rust. It brings the fe
 
 Ampline is an original program with its own name, look and themes. It is not affiliated with any other player, and it does not read other players' skins or plugins. [docs/COMPROMISES.md](docs/COMPROMISES.md) lists what changed in the move from a desktop window to a terminal.
 
-<img src="docs/screenshot.png" width="844" alt="Ampline playing a track in the classic theme: the main pane with the time, spectrum analyzer and transport buttons, the equalizer with the Rock preset, and the playlist editor with twelve tracks">
+<img src="docs/screenshot.png" width="855" alt="Ampline playing a track in the classic theme: the main pane with the time, spectrum analyzer and transport buttons, the equalizer with the Rock preset, and the playlist editor with twelve tracks">
 
 ## Features
 
@@ -262,8 +262,11 @@ cargo test
 
 The tests need no sound device: they pull audio by hand or use the silent output. `cargo test -- --ignored` also opens the real sound device and plays silence through it.
 
+`cargo run --example shot` draws scenes of the interface and saves each as a PNG in `target/shots`, the way a terminal would show it. Use it to look at a change, and at the states that are hard to reach by hand. [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) describes it and the spacing rules the panes follow.
+
 ## Documentation
 
+- [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): the screenshot tool, and the rules that keep things on screen from touching
 - [docs/COMPROMISES.md](docs/COMPROMISES.md): what changed or was left out compared with a classic desktop player
 - [docs/research/player-behavior.md](docs/research/player-behavior.md): the classic player behavior this project follows
 - [docs/research/stack.md](docs/research/stack.md): why Rust, and which crates

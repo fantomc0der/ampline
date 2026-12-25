@@ -11,6 +11,7 @@ Ampline follows the behavior of the classic desktop players of the late 1990s (s
 | Windowshade mode per window | One compact mode: the main pane becomes a one-line bar (`Ctrl+W`); hiding a pane takes the place of shading it | One line is the smallest useful unit in a terminal. |
 | Pixel-exact bitmap digits and marquee font | Segment digits three rows high built from box-drawing lines, the title in the terminal's own font | Text resolution. Wide characters (CJK, emoji) are handled by cell width. |
 | Smooth pixel scrolling of the title | The title steps one cell about every 220 ms | Cells are the smallest step. |
+| Controls a few pixels apart | A blank row between displays and buttons; the seek thumb half in each of two rows; equalizer grooves that end in the middle of a row | A filled cell is filled to its edges, so things on neighboring rows touch unless a row or part of a cell is left empty. |
 | 19-band, 76-pixel spectrum, 16 pixels high | 19 bars one cell wide and two rows high, with eighth-block heights, so 16 levels; fewer bars in a narrow pane and one row in a short one. The oscilloscope uses braille dots | The same number of bars and levels at text resolution. |
 | Skinnable visualizer colors, thin or thick bands | A color ramp per theme; the normal, fire and line colorings; no thin bands | A bar cannot be thinner than a cell. |
 | Double size (`Ctrl+D`), always on top (`Ctrl+A`), minimize, EasyMove | Not available | The terminal emulator controls font size and the window. |

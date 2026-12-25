@@ -26,6 +26,9 @@ unicode-width = "0.2.3"
 ureq = "3.6.0"
 
 [dev-dependencies]
+# The screenshot tool (examples/shot) draws with these.
+fontdue = "0.9.5"
+png = "0.18.1"
 tempfile = "3.27.0"
 
 [features]
