@@ -90,7 +90,7 @@ These are easy to get "modern" by accident, so they are stated here:
 
 - A network stream that stalls can hold up the audio thread for up to its read timeout. Stop, play and seek still silence the audio at once, but the next command takes effect only after the timeout.
 - Streams must be plain `http` or `https` with MP3, AAC-LC or Ogg Vorbis audio. Servers that answer with chunked transfer encoding are refused. The old `ICY 200 OK` status line is accepted over plain http only.
-- Spotify playlists need a network connection, a Spotify Premium account, an open Spotify app and an app registration of the user's own. What the device does is learned by asking Spotify every 15 seconds while it plays and every minute while it is paused, so a pause or resume made in the Spotify app shows late. If Ampline ends without quitting, the Spotify app keeps playing.
-- The settings and the playlist are saved on quit. If the terminal is closed without quitting, changes made in that session are lost.
+- Spotify playlists need a network connection, a Spotify Premium account, an open Spotify app and an app registration of the user's own. What the device does is learned by asking Spotify every 15 seconds while it plays and every minute while it is paused, so a pause or resume made in the Spotify app shows late. If Ampline is killed, or the computer loses power, the Spotify app keeps playing.
+- The settings and the playlist are saved on quit and when the terminal window is closed. If Ampline is killed, changes made in that session are lost.
 - There is no automated test for Opus decoding, because no Opus encoder is available to generate a test file. The feature builds and links.
 - Damaged files that the decoder reports as errors are skipped. If a decoder crashes outright on a damaged file, the program saves the session and exits with an error message.

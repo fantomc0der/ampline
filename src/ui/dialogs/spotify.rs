@@ -167,9 +167,9 @@ impl SpotifyPlaylists {
                 "It is free, but the account needs Spotify Premium.",
                 "",
                 "1. Open developer.spotify.com/dashboard and create an app.",
-                "2. Give it this redirect URI, exactly:",
+                "2. Give it any name, and this redirect URI exactly:",
                 &redirect,
-                "3. Tick Web API and save.",
+                "3. Agree to Spotify's terms and save.",
                 "4. Copy the app's Client ID and paste it here:",
                 "",
             ]
@@ -181,7 +181,7 @@ impl SpotifyPlaylists {
                 "   developer.spotify.com/dashboard",
                 "2. Redirect URI, exactly:",
                 &redirect,
-                "3. Tick Web API and save.",
+                "3. Agree to the terms and save.",
                 "4. Paste the app's Client ID:",
             ]
             .map(|line| (line, base))
@@ -480,6 +480,7 @@ mod tests {
             "register an app of their own, once.",
             "1. Open developer.spotify.com/dashboard and create an app.",
             REDIRECT_ADDRESS,
+            "3. Agree to Spotify's terms and save.",
             "4. Copy the app's Client ID and paste it here:",
         ] {
             assert!(long.contains(line), "{long}");
@@ -489,7 +490,7 @@ mod tests {
             "1. Create an app (needs Premium) at",
             "developer.spotify.com/dashboard",
             REDIRECT_ADDRESS,
-            "3. Tick Web API and save.",
+            "3. Agree to the terms and save.",
             "4. Paste the app's Client ID:",
         ] {
             assert!(compact.contains(line), "{compact}");

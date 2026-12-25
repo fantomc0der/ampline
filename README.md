@@ -79,7 +79,7 @@ Before you start you need three things: a Spotify Premium account, the Spotify a
 To load a playlist:
 
 1. In the playlist pane, press `ADD` (or `M` for the playlist menu) and choose `Spotify playlist` (`Y`). Nothing contacts Spotify before this.
-2. The first time, Ampline asks for the Client ID of your app. Create the app at `developer.spotify.com/dashboard`, give it the redirect URI `http://127.0.0.1:8898/callback` exactly, tick "Web API", and paste the Client ID it shows. `Enter` opens your web browser on Spotify's sign-in page. Ampline asks for permission to read your playlists and saved tracks and to control playback, and for nothing else.
+2. The first time, Ampline asks for the Client ID of your app. Create the app at `developer.spotify.com/dashboard` with any name and description, give it the redirect URI `http://127.0.0.1:8898/callback` exactly, agree to Spotify's terms, save, and paste the Client ID the app's page shows. `Enter` opens your web browser on Spotify's sign-in page. Ampline asks for permission to read your playlists and saved tracks and to control playback, and for nothing else.
 3. Choose a playlist and press `Enter`. Type to filter the list. `Liked Songs` is the first row.
 
 The playlist replaces the one in the editor and waits for Play, as a playlist file does. From there it is an ordinary playlist: the order, shuffle, repeat, the queue and stop after the current track are Ampline's own. Removing, moving and sorting entries changes only Ampline's copy. Nothing is ever written to your Spotify account.
@@ -93,7 +93,7 @@ Play starts the track on a Spotify device: the one that is active, otherwise the
 - Tracks follow each other with a gap of about a second.
 - The bitrate and sample rate stay empty, and the visualizer rests.
 
-Quitting Ampline pauses the device if it is playing Ampline's track. A Spotify playlist is kept between sessions like any other, and saved playlists hold its tracks as `spotify:track:` addresses. Starting Ampline with one neither signs in nor contacts Spotify until you press Play or open the playlists again.
+Quitting Ampline, or closing its terminal window, pauses the device if it is playing Ampline's track. Spotify has no stop of its own, so a pause is what Stop and quitting send. A Spotify playlist is kept between sessions like any other, and saved playlists hold its tracks as `spotify:track:` addresses. Starting Ampline with one neither signs in nor contacts Spotify until you press Play or open the playlists again.
 
 The last row of the list signs out. The Client ID and the sign-in are kept in `spotify.json` in the configuration folder. Signing out removes the sign-in and keeps the Client ID; to withdraw the permission as well, remove the app under "Apps" on your Spotify account page.
 
@@ -271,7 +271,7 @@ A slider stays held until the button is released, even when the pointer leaves i
 
 ## Settings
 
-Settings and the last playlist are saved on quit in the per-user configuration folder (`%APPDATA%\ampline\config` on Windows, `~/.config/ampline` on Linux, `~/Library/Application Support/ampline` on macOS), or in the folder given with `--config-dir`.
+Settings and the last playlist are saved on quit, and when the terminal window is closed, in the per-user configuration folder (`%APPDATA%\ampline\config` on Windows, `~/.config/ampline` on Linux, `~/Library/Application Support/ampline` on macOS), or in the folder given with `--config-dir`.
 
 - `ampline.toml` holds the settings. Besides everything the keys and menus change, it has a few values that are only set there: `volume_step` (percent per volume key press, default 2), `seek_step_secs` (seconds per seek key press, default 5), `fade_out_ms` (length of the fade for `Shift+V`, default 2000), `resume_position` (start the restored track where it stopped) and `mouse`.
 - `ampline.m3u8` holds the playlist.

@@ -2,6 +2,7 @@
 
 pub mod action;
 pub mod app;
+mod closing;
 pub mod dialogs;
 pub mod eq_pane;
 pub mod hit;

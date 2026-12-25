@@ -29,6 +29,10 @@ unicode-segmentation = "1.14.0"
 unicode-width = "0.2.3"
 ureq = "3.6.0"
 
+[target.'cfg(unix)'.dependencies]
+# Leaving in the normal way when the terminal goes away (src/ui/closing.rs).
+signal-hook = "0.3.18"
+
 [dev-dependencies]
 # The screenshot tool (examples/shot) draws with these.
 fontdue = "0.9.5"

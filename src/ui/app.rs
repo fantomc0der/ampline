@@ -25,7 +25,7 @@ use super::layout::{Layout, Pane};
 use super::main_pane::{self, MainView, Status, VisData};
 use super::playlist_pane::{self, PlaylistView};
 use super::theme::{self, Theme};
-use super::{keymap, widgets};
+use super::{closing, keymap, widgets};
 use crate::audio::engine::{Engine, OutputKind};
 use crate::cli::Args;
 use crate::config::{Config, FalloffSpeed, LoadNote, VisMode};
@@ -385,7 +385,7 @@ impl App {
                 .filter(|_| self.player.seekable())
                 .or_else(|| self.player.seek_fraction())
                 .filter(|_| state != PlayState::Stopped),
-            volume: config.volume as f32 / 100.0,
+            volume: self.player.volume() as f32 / 100.0,
             balance: config.balance as f32 / 100.0,
             shuffle: self.player.playlist.shuffle(),
             repeat: self.player.playlist.repeat(),
@@ -1390,6 +1390,7 @@ fn background_panic() -> Option<String> {
 /// Runs the player in the terminal until the user quits.
 pub fn run(args: &Args) -> anyhow::Result<()> {
     let mut app = start(args, None)?;
+    closing::watch();
     let mouse = app.player.config.mouse && !args.no_mouse;
     let mut terminal = ratatui::try_init().context("cannot set up the terminal (is this an interactive terminal?)")?;
     // ratatui's own hook restores the screen; ours runs first and releases the mouse.
@@ -1432,7 +1433,7 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> anyhow::Result<(
         });
         execute!(io::stdout(), EndSynchronizedUpdate)?;
         drawn?;
-        if app.should_quit() {
+        if app.should_quit() || closing::asked() {
             return Ok(());
         }
         if app.player.engine_lost() {
@@ -1446,7 +1447,7 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> anyhow::Result<(
                 break;
             }
             app.handle_event(event::read()?, Instant::now());
-            if app.should_quit() {
+            if app.should_quit() || closing::asked() {
                 return Ok(());
             }
             if left.is_zero() {
@@ -2417,6 +2418,20 @@ mod tests {
         assert!(!facts.chars().any(|c| c.is_ascii_digit()), "no bitrate and no sample rate are known: {facts}");
         assert_eq!(rig.app.player.time_text(), "1:05", "the time is the device's");
         assert_eq!(rig.app.player.volume(), 55);
+
+        // The slider shows the device's volume: what it reported, and what is set here.
+        let slider = |rig: &mut Rig| {
+            let area = rig.area(Target::Volume);
+            let row = rig.screen(80, 24).swap_remove(area.y as usize);
+            row.chars().skip(area.x as usize).take(area.width as usize).collect::<String>()
+        };
+        let at_55 = slider(&mut rig);
+        scripted.report(Update::Volume(5));
+        let at_5 = slider(&mut rig);
+        assert_ne!(at_5, at_55, "a volume set in the Spotify app moves the slider");
+        rig.app.execute(Action::SetVolume(0.55), rig.t);
+        assert_eq!(slider(&mut rig), at_55, "and so does one set here");
+        assert_eq!(rig.app.player.config.volume, 78, "Ampline's own volume is left alone");
 
         rig.app.execute(Action::OpenDialog(DialogKind::FileInfo), rig.t);
         let text = rig.text(80, 24);
