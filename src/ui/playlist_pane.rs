@@ -1,5 +1,8 @@
 //! The playlist pane: one row per entry with its position, title and length, a
 //! scrollbar, and a footer with the menu buttons and the selected and total time.
+//!
+//! The list is a display, and a display touches whatever is filled in the row under it.
+//! A pane with rows to spare therefore leaves one blank between the list and the footer.
 
 use std::time::Duration;
 
@@ -34,9 +37,19 @@ impl std::fmt::Debug for PlaylistView<'_> {
 
 const HINT: &str = "Playlist is empty. Press L to add files.";
 
-/// How many playlist rows fit in a pane drawn in `area` (border and footer excluded).
+/// Rows of the pane, borders included, from which the list and the footer are kept a
+/// row apart. A shorter pane gives that row to the list.
+const ROOMY_HEIGHT: u16 = 8;
+
+/// Whether a blank row separates the list from the footer in a pane drawn in `area`.
+fn roomy(area: Rect) -> bool {
+    area.height >= ROOMY_HEIGHT
+}
+
+/// How many playlist rows fit in a pane drawn in `area`: all but the border, the footer
+/// and the blank row above it.
 pub fn visible_rows(area: Rect) -> usize {
-    area.height.saturating_sub(3) as usize
+    area.height.saturating_sub(3 + u16::from(roomy(area))) as usize
 }
 
 /// The largest offset that does not scroll past the end of the list.
@@ -104,7 +117,8 @@ pub fn render(buf: &mut Buffer, area: Rect, view: &PlaylistView, theme: &Theme, 
     let rows = visible_rows(area);
     widgets::fill(buf, Rect { height: rows as u16, ..inner }, theme.on_well(theme.list));
     render_list(buf, inner, rows, view, theme, hits);
-    render_footer(buf, Rect::new(inner.x, inner.bottom() - 1, inner.width, 1), view.playlist, theme, hits);
+    let footer = Rect::new(inner.x, inner.bottom() - 1, inner.width, 1);
+    render_footer(buf, footer, view.playlist, roomy(area), theme, hits);
 }
 
 fn render_list(buf: &mut Buffer, inner: Rect, rows: usize, view: &PlaylistView, theme: &Theme, hits: &mut HitMap) {
@@ -155,7 +169,9 @@ fn render_row(
     let time = entry.duration.map(|d| widgets::format_time(d.as_secs()));
     let mut tail = [queued, time].into_iter().flatten().collect::<Vec<_>>().join(" ");
 
-    let width = row.width as usize;
+    // The row ends in a blank cell, as it starts with the cell of the cursor mark, so
+    // that a length does not touch the scrollbar or the edge of the list.
+    let width = row.width.saturating_sub(1) as usize;
     let head_width = widgets::width(&head);
     if head_width + tail.len() + 1 > width {
         tail.clear();
@@ -168,7 +184,7 @@ fn render_row(
     let title = widgets::fit_ellipsis(&entry.title, title_width);
     widgets::put(buf, row, row.x.saturating_add(head_width as u16), row.y, &title, style);
     if !tail.is_empty() {
-        widgets::put(buf, row, row.right() - tail.len() as u16, row.y, &tail, style);
+        widgets::put(buf, row, row.right() - 1 - tail.len() as u16, row.y, &tail, style);
     }
 }
 
@@ -192,10 +208,11 @@ fn readout((length, unknown): (Duration, bool)) -> String {
     text
 }
 
-/// Draws the footer: the menu buttons on the left, then the selected and total time in
-/// a small display, and the list button on the right. A narrow footer keeps the time
-/// and drops buttons, the left ones first from their right end.
-fn render_footer(buf: &mut Buffer, area: Rect, playlist: &Playlist, theme: &Theme, hits: &mut HitMap) {
+/// Draws the footer: the menu buttons on the left, then the selected and total time,
+/// and the list button on the right. The time is set into a small display when
+/// `display` says that a blank row keeps it off the list. A narrow footer keeps the
+/// time and drops buttons, the left ones first from their right end.
+fn render_footer(buf: &mut Buffer, area: Rect, playlist: &Playlist, display: bool, theme: &Theme, hits: &mut HitMap) {
     let mut buttons = buttons();
     let last = buttons.len() - 1;
     let (list_label, _) = buttons.remove(last);
@@ -206,7 +223,8 @@ fn render_footer(buf: &mut Buffer, area: Rect, playlist: &Playlist, theme: &Them
     let list_fits = area.width >= times_width + 1 + list_width;
     let times_end = if list_fits { area.right() - list_width - 1 } else { area.right() };
     let times_x = times_end.saturating_sub(times_width).max(area.x);
-    widgets::put(buf, area, times_x, area.y, &times, theme.on_well(theme.accent));
+    let lit = if display { theme.on_well(theme.accent) } else { theme.accent() };
+    widgets::put(buf, area, times_x, area.y, &times, lit);
     if list_fits {
         let x = area.right() - list_width;
         widgets::tile(buf, area, x, area.y, list_label, theme.tile(false));
@@ -280,6 +298,12 @@ mod tests {
         hits.at(x, y).map(|h| h.0)
     }
 
+    /// The column where `needle` starts in a row of the screen.
+    fn find(row: &str, needle: &str) -> u16 {
+        let at = row.find(needle).unwrap_or_else(|| panic!("{needle:?} is not in {row:?}"));
+        row[..at].chars().count() as u16
+    }
+
     #[test]
     fn full_pane_shows_rows_queue_count_and_readout() {
         let playlist = sample();
@@ -289,9 +313,9 @@ mod tests {
             lines(&buf),
             vec![
                 format!("╒{} PLAYLIST EDITOR {} × ═╕", "═".repeat(20), "═".repeat(17)),
-                format!("│{:<54}3:05│", "›1. Alpha"),
-                format!("│{:<54}1:00│", " 2. Beta"),
-                format!("│{:<47}[1] 1:02:05│", " 3. Gamma"),
+                format!("│{:<53}3:05 │", "›1. Alpha"),
+                format!("│{:<53}1:00 │", " 2. Beta"),
+                format!("│{:<46}[1] 1:02:05 │", " 3. Gamma"),
                 blank.clone(),
                 blank.clone(),
                 blank.clone(),
@@ -302,6 +326,45 @@ mod tests {
         );
         let (buf, _) = draw(60, 10, &view(&numbered(1)));
         assert!(lines(&buf)[9].starts_with("└─ 1 track ─"));
+    }
+
+    #[test]
+    fn a_blank_row_keeps_the_list_off_the_footer_where_there_is_room() {
+        let theme = theme::by_name("classic");
+        let playlist = numbered(30);
+        // Eight rows and up: the list, a row of the body, then the footer with the
+        // times in a display of their own.
+        for h in [8, 10, 24] {
+            let (buf, hits) = draw(60, h, &view(&playlist));
+            let footer = h - 2;
+            let times = find(&lines(&buf)[footer as usize], "0:00/");
+            assert_eq!(buf[(1, footer - 2)].bg, theme.well, "height {h}: the last row of the list");
+            assert!((1..59).all(|x| buf[(x, footer - 1)].bg == theme.bg && buf[(x, footer - 1)].symbol() == " "));
+            assert_eq!(buf[(times, footer)].bg, theme.well);
+            assert_eq!(target(&hits, 5, footer - 1), Some(Target::Pane(Pane::Playlist)));
+            assert_eq!(visible_rows(buf.area), usize::from(h - 4));
+        }
+        // A shorter pane gives the row to the list, and the times lose their display
+        // so that it does not run into the list.
+        for h in [5, 7] {
+            let (buf, _) = draw(60, h, &view(&playlist));
+            let footer = h - 2;
+            let times = find(&lines(&buf)[footer as usize], "0:00/");
+            assert_eq!(buf[(1, footer - 1)].bg, theme.well, "height {h}: the last row of the list");
+            assert_eq!((buf[(times, footer)].bg, buf[(times, footer)].fg), (theme.bg, theme.accent));
+            assert_eq!(visible_rows(buf.area), usize::from(h - 3));
+        }
+    }
+
+    #[test]
+    fn a_length_keeps_a_cell_from_the_scrollbar_and_from_the_edge() {
+        for (len, bar) in [(3, " "), (30, "█")] {
+            let (buf, _) = draw(40, 10, &view(&numbered(len)));
+            let row: String = lines(&buf)[1].chars().collect();
+            let end = if len > 6 { "1:00 █│" } else { "1:00 │" };
+            assert!(row.ends_with(end), "{row}");
+            assert_eq!(buf[(38, 1)].symbol(), bar);
+        }
     }
 
     #[test]
@@ -344,7 +407,8 @@ mod tests {
         v.scroll = 10;
         let (buf, hits) = draw(60, 10, &v);
         assert_eq!(target(&hits, 1, 1), Some(Target::PlaylistRow(10)));
-        assert_eq!(target(&hits, 57, 7), Some(Target::PlaylistRow(16)));
+        assert_eq!(target(&hits, 57, 6), Some(Target::PlaylistRow(15)));
+        assert_eq!(target(&hits, 57, 7), Some(Target::Pane(Pane::Playlist)), "the row above the footer is blank");
         assert_eq!(target(&hits, 58, 1), Some(Target::Pane(Pane::Playlist)), "scrollbar is not a row");
         assert_eq!(target(&hits, 0, 1), Some(Target::Pane(Pane::Playlist)));
         assert_eq!(target(&hits, 10, 0), Some(Target::TitleBar(Pane::Playlist)));
@@ -424,19 +488,19 @@ mod tests {
             let mut v = view(&playlist);
             v.scroll = scroll;
             let (buf, _) = draw(40, 13, &v);
-            let rows: Vec<u16> = (1..11).filter(|&y| buf[(38, y)].symbol() == "█").collect();
-            for y in 1..11 {
+            let rows: Vec<u16> = (1..10).filter(|&y| buf[(38, y)].symbol() == "█").collect();
+            for y in 1..10 {
                 let expected = if rows.contains(&y) { theme.rail } else { theme.track };
                 assert_eq!(buf[(38, y)].fg, expected);
             }
             rows
         };
         assert_eq!(thumb(0), [1]);
-        assert_eq!(thumb(45), [6]);
-        assert_eq!(thumb(90), [10]);
-        assert_eq!(thumb(usize::MAX), [10]);
-        let (buf, _) = draw(40, 13, &view(&numbered(10)));
-        assert_eq!(buf[(38, 1)].symbol(), "0", "no scrollbar when everything fits");
+        assert_eq!(thumb(45), [5]);
+        assert_eq!(thumb(90), [9]);
+        assert_eq!(thumb(usize::MAX), [9]);
+        let (buf, _) = draw(40, 13, &view(&numbered(9)));
+        assert_eq!(buf[(37, 1)].symbol(), "0", "no scrollbar when everything fits");
     }
 
     #[test]
@@ -473,8 +537,8 @@ mod tests {
                 assert_eq!(buf[(w - 1, y)].symbol(), "│", "border overwritten on row {y} at width {w}");
             }
             for y in 1..7 {
-                let tail: String = (w - 6..w - 1).map(|x| buf[(x, y)].symbol()).collect();
-                assert_eq!(tail, " 1:01", "time column disturbed on row {y} at width {w}");
+                let tail: String = (w - 7..w - 1).map(|x| buf[(x, y)].symbol()).collect();
+                assert_eq!(tail, " 1:01 ", "time column disturbed on row {y} at width {w}");
             }
         }
     }
@@ -514,7 +578,9 @@ mod tests {
 
     #[test]
     fn visible_rows_excludes_border_and_footer() {
-        assert_eq!(visible_rows(Rect::new(0, 0, 60, 10)), 7);
+        assert_eq!(visible_rows(Rect::new(0, 0, 60, 10)), 6);
+        assert_eq!(visible_rows(Rect::new(0, 0, 60, 8)), 4);
+        assert_eq!(visible_rows(Rect::new(0, 0, 60, 7)), 4);
         assert_eq!(visible_rows(Rect::new(0, 0, 60, 2)), 0);
         assert_eq!(visible_rows(Rect::default()), 0);
     }

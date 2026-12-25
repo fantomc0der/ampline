@@ -1,6 +1,10 @@
 //! The main pane: a display with the status, the time and the visualizer under it; the
 //! title, track facts, volume and balance beside it; the seek bar; and the transport
 //! buttons with the shuffle and repeat buttons. Also its one-line compact form.
+//!
+//! A cell that is filled, such as a display, a button or a thumb, is filled to its
+//! edges, so two of them on neighboring rows touch. Displays and buttons therefore keep
+//! a blank row between them, and the seek thumb is drawn in half blocks across two rows.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -101,6 +105,7 @@ pub struct Geometry {
     pub balance: Rect,
     /// The equalizer and playlist buttons, when they fit beside the sliders.
     pub toggles: Rect,
+    /// The two rows of the seek bar. Its groove runs where they meet.
     pub seek: Rect,
     pub controls: Rect,
     /// Cells per digit of the time.
@@ -110,7 +115,7 @@ pub struct Geometry {
 }
 
 impl Geometry {
-    /// Computes the layout for a pane drawn in `area` (border included). A pane of nine
+    /// Computes the layout for a pane drawn in `area` (border included). A pane of ten
     /// rows or more gets a visualizer two rows high.
     pub fn new(area: Rect) -> Geometry {
         let inner = Rect::new(
@@ -126,7 +131,7 @@ impl Geometry {
                 Rect::default()
             }
         };
-        let vis_rows = if inner.height >= 7 { 2 } else { 1 };
+        let vis_rows = if inner.height >= 8 { 2 } else { 1 };
         let well_rows = widgets::BIG_ROWS + vis_rows;
         let clutter = if inner.width >= 30 { 2 } else { 0 };
         let well_width = if inner.width >= WIDE_FROM { WELL_WIDE } else { WELL_NARROW.min(inner.width - clutter) };
@@ -160,8 +165,8 @@ impl Geometry {
             } else {
                 Rect::default()
             },
-            seek: rect(0, well_rows, inner.width, 1),
-            controls: rect(0, well_rows + 1, inner.width, 1),
+            seek: rect(0, well_rows, inner.width, 2),
+            controls: rect(0, well_rows + 2, inner.width, 1),
             digit_width: if well_width >= WELL_WIDE { 4 } else { 3 },
             labels: labels > 0,
         }
@@ -277,18 +282,16 @@ pub fn render(buf: &mut Buffer, area: Rect, view: &MainView, theme: &Theme, hits
         widgets::put(buf, text, text.x, text.y, &title, theme.on_well(theme.accent).add_modifier(Modifier::BOLD));
     }
     if g.info.width > 0 {
-        render_info(buf, g.info, view, theme);
+        // The readouts are set into displays of their own only when a blank row keeps
+        // them off the title display.
+        render_info(buf, g.info, view, theme, g.info.y > g.title.y + 1);
     }
     render_sliders(buf, &g, view, theme, hits);
 
     if g.seek.width > 0 {
-        let style = seek_slider(theme, g.seek.width);
-        match view.seek {
-            Some(position) => {
-                widgets::hslider(buf, g.seek, position, style);
-                hits.push(g.seek, Target::Seek);
-            }
-            None => widgets::groove(buf, g.seek, style),
+        widgets::seek_bar(buf, g.seek, view.seek, seek_slider(theme, g.seek.width));
+        if view.seek.is_some() {
+            hits.push(g.seek, Target::Seek);
         }
     }
     if g.controls.width > 0 {
@@ -296,7 +299,7 @@ pub fn render(buf: &mut Buffer, area: Rect, view: &MainView, theme: &Theme, hits
     }
 }
 
-fn render_info(buf: &mut Buffer, area: Rect, view: &MainView, theme: &Theme) {
+fn render_info(buf: &mut Buffer, area: Rect, view: &MainView, theme: &Theme, displays: bool) {
     let khz = view.khz.map(|k| k.min(999));
     if area.width < 27 {
         // No room for the displays: the bare numbers.
@@ -309,9 +312,10 @@ fn render_info(buf: &mut Buffer, area: Rect, view: &MainView, theme: &Theme) {
         Some(v) => format!(" {v:>width$} "),
         None => " ".repeat(width + 2),
     };
+    let lit = if displays { theme.on_well(theme.accent) } else { theme.accent() };
     let mut x = area.x;
     for (value, unit) in [(readout(view.kbps, 4), " kbps "), (readout(khz, 2), " kHz")] {
-        x += widgets::put(buf, area, x, area.y, &value, theme.on_well(theme.accent));
+        x += widgets::put(buf, area, x, area.y, &value, lit);
         x += widgets::put(buf, area, x, area.y, unit, theme.base());
     }
     let mono = view.channels == Some(1);
@@ -536,17 +540,18 @@ mod tests {
     fn full_pane_shows_every_element() {
         let bars = [Bar { level: 1.0, peak: 1.0 }, Bar { level: 0.5, peak: 0.5 }, Bar { level: 0.0, peak: 0.0 }];
         let view = sample_view(&bars);
-        let (buf, _) = draw(80, 9, &view);
+        let (buf, _) = draw(80, 10, &view);
         assert_eq!(
             lines(&buf),
             vec![
                 "╒══════════════════════════════════ AMPLINE ═══════════════════════════════ ▴ ═╕",
-                "│O  ▶               ┏━━┓    ┃ ▪ ┏━━┓ ━━━┓   3. Example Artist - Example Song ( │",
+                "│O  ▶               ┏━━┓    ╻ ▪ ┏━━┓ ╺━━┓   3. Example Artist - Example Song ( │",
                 "│I                  ┃  ┃    ┃   ┃  ┃    ┃                                      │",
-                "│V                  ┗━━┛    ┃ ▪ ┗━━┛    ┃    192  kbps  44  kHz     mono stereo│",
+                "│V                  ┗━━┛    ╹ ▪ ┗━━┛    ╹    192  kbps  44  kHz     mono stereo│",
                 "│   ▄                                                                          │",
                 "│   ▄ ▄                                    VOL ━━━━━━━━██ BAL ━▐█▌━ ■ EQ  □ PL │",
-                "│━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━████━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━│",
+                "│▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▄▄▄▄▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁│",
+                "│▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▀▀▀▀▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔│",
                 "│ ◀◀   ▶   ▮▮   ■   ▶▶    ▲                                ■ SHUFFLE  □ REPEAT │",
                 "└──────────────────────────────────────────────────────────────────────────────┘",
             ]
@@ -557,16 +562,17 @@ mod tests {
     fn a_short_pane_keeps_everything_with_a_one_row_visualizer() {
         let bars = [Bar { level: 1.0, peak: 1.0 }, Bar { level: 0.5, peak: 0.5 }];
         let view = sample_view(&bars);
-        let (buf, _) = draw(80, 8, &view);
+        let (buf, _) = draw(80, 9, &view);
         assert_eq!(
             lines(&buf),
             vec![
                 "╒══════════════════════════════════ AMPLINE ═══════════════════════════════ ▴ ═╕",
-                "│O  ▶               ┏━━┓    ┃ ▪ ┏━━┓ ━━━┓   3. Example Artist - Example Song ( │",
+                "│O  ▶               ┏━━┓    ╻ ▪ ┏━━┓ ╺━━┓   3. Example Artist - Example Song ( │",
                 "│I                  ┃  ┃    ┃   ┃  ┃    ┃    192  kbps  44  kHz     mono stereo│",
-                "│V                  ┗━━┛    ┃ ▪ ┗━━┛    ┃                                      │",
+                "│V                  ┗━━┛    ╹ ▪ ┗━━┛    ╹                                      │",
                 "│   ▄ ▄                                    VOL ━━━━━━━━██ BAL ━▐█▌━ ■ EQ  □ PL │",
-                "│━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━████━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━│",
+                "│▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▄▄▄▄▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁│",
+                "│▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▀▀▀▀▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔│",
                 "│ ◀◀   ▶   ▮▮   ■   ▶▶    ▲                                ■ SHUFFLE  □ REPEAT │",
                 "└──────────────────────────────────────────────────────────────────────────────┘",
             ]
@@ -576,7 +582,7 @@ mod tests {
     #[test]
     fn displays_are_set_into_the_body() {
         let view = sample_view(&[]);
-        let (buf, _) = draw(80, 9, &view);
+        let (buf, _) = draw(80, 10, &view);
         let theme = theme::by_name("classic");
         let g = Geometry::new(buf.area);
         assert_eq!(buf[(g.well.x, g.well.y)].bg, theme.well);
@@ -589,17 +595,61 @@ mod tests {
     }
 
     #[test]
+    fn nothing_filled_touches_the_row_above_or_below_it() {
+        let theme = theme::by_name("classic");
+        // A cell is filled when its background is not the body's, or when it holds a
+        // whole block. The thumb of the seek bar is drawn in half blocks for that reason.
+        let filled = |buf: &Buffer, x: u16, y: u16| buf[(x, y)].bg != theme.bg || buf[(x, y)].symbol() == "█";
+        for (w, h) in [(80, 10), (80, 9), (110, 10), (60, 9), (44, 9)] {
+            for seek in [0.0, 0.2, 0.5, 0.8, 1.0] {
+                let bars = [Bar { level: 1.0, peak: 1.0 }; 19];
+                let mut view = sample_view(&bars);
+                view.seek = Some(seek);
+                let (buf, _) = draw(w, h, &view);
+                let g = Geometry::new(buf.area);
+                for x in g.inner.left()..g.inner.right() {
+                    for y in g.inner.top()..g.inner.bottom() - 1 {
+                        // The display is one thing from its top to its bottom.
+                        let display = g.well.contains((x, y).into()) && g.well.contains((x, y + 1).into());
+                        assert!(
+                            display || !(filled(&buf, x, y) && filled(&buf, x, y + 1)),
+                            "{w}x{h}, seek {seek}: the cells at {x},{y} and under it touch"
+                        );
+                    }
+                }
+                // The thumb takes the lower half of one row and the upper half of the next.
+                let thumb: Vec<u16> = g.seek.columns().map(|c| c.x).filter(|&x| buf[(x, g.seek.y)].symbol() == "▄").collect();
+                assert_eq!(thumb.len(), usize::from(seek_thumb(g.seek.width)), "{w}x{h}, seek {seek}");
+                assert!(thumb.iter().all(|&x| buf[(x, g.seek.y + 1)].symbol() == "▀"));
+            }
+        }
+    }
+
+    #[test]
+    fn the_track_facts_get_their_displays_only_under_a_blank_row() {
+        let theme = theme::by_name("classic");
+        let view = sample_view(&[]);
+        let fact = |h: u16| {
+            let (buf, _) = draw(80, h, &view);
+            let g = Geometry::new(buf.area);
+            (buf[(g.info.x + 1, g.info.y)].bg, buf[(g.info.x + 1, g.info.y)].fg, g.info.y - g.title.y)
+        };
+        assert_eq!(fact(10), (theme.well, theme.accent, 2));
+        assert_eq!(fact(9), (theme.bg, theme.accent, 1), "a display here would run into the title's");
+    }
+
+    #[test]
     fn lamps_show_what_is_on_and_words_light_up() {
         let view = sample_view(&[]);
-        let (buf, _) = draw(80, 9, &view);
+        let (buf, _) = draw(80, 10, &view);
         let theme = theme::by_name("classic");
         let rows = lines(&buf);
         let lamp = |y: usize, label: &str| {
             let cell = &buf[(find(&rows[y], label) - 2, y as u16)];
             (cell.symbol().to_string(), cell.fg)
         };
-        assert_eq!(lamp(7, "SHUFFLE"), ("■".to_string(), theme.led_on));
-        assert_eq!(lamp(7, "REPEAT"), ("□".to_string(), theme.led_off));
+        assert_eq!(lamp(8, "SHUFFLE"), ("■".to_string(), theme.led_on));
+        assert_eq!(lamp(8, "REPEAT"), ("□".to_string(), theme.led_off));
         assert_eq!(lamp(5, "EQ"), ("■".to_string(), theme.led_on), "the equalizer is shown");
         assert_eq!(lamp(5, "PL"), ("□".to_string(), theme.led_off), "the playlist is hidden");
         // "stereo" lit, "mono" dim.
@@ -614,7 +664,7 @@ mod tests {
             let mut view = sample_view(&[]);
             view.volume = volume;
             view.balance = balance;
-            let (buf, _) = draw(80, 9, &view);
+            let (buf, _) = draw(80, 10, &view);
             let g = Geometry::new(buf.area);
             // The far end from the thumb is always groove.
             let volume_x = if volume > 0.5 { g.volume.x } else { g.volume.right() - 1 };
@@ -630,11 +680,11 @@ mod tests {
     fn a_used_button_is_drawn_pressed() {
         let theme = theme::by_name("classic");
         let mut view = sample_view(&[]);
-        let (buf, hits) = draw(80, 9, &view);
+        let (buf, hits) = draw(80, 10, &view);
         let stop = hits.area_of(Target::Stop).unwrap();
         assert_eq!(buf[(stop.x, stop.y)].bg, theme.button);
         view.pressed = Some(Target::Stop);
-        let (buf, _) = draw(80, 9, &view);
+        let (buf, _) = draw(80, 10, &view);
         assert_eq!(buf[(stop.x, stop.y)].bg, theme.button_pressed);
         let play = hits.area_of(Target::Play).unwrap();
         assert_eq!(buf[(play.x, play.y)].bg, theme.button);
@@ -643,18 +693,18 @@ mod tests {
     #[test]
     fn hit_regions_cover_every_control() {
         let view = sample_view(&[]);
-        let (buf, hits) = draw(80, 9, &view);
+        let (buf, hits) = draw(80, 10, &view);
         let rows = lines(&buf);
         let at = |x: u16, y: u16| hits.at(x, y).map(|h| h.0);
         let on = |y: usize, needle: &str| at(find(&rows[y], needle), y as u16);
-        assert_eq!(on(7, "◀◀"), Some(Target::Previous));
-        assert_eq!(on(7, " ▶ "), Some(Target::Play));
-        assert_eq!(on(7, "▮▮"), Some(Target::Pause));
-        assert_eq!(on(7, " ■ "), Some(Target::Stop));
-        assert_eq!(on(7, "▶▶"), Some(Target::Next));
-        assert_eq!(on(7, "▲"), Some(Target::Open));
-        assert_eq!(on(7, "SHUFFLE"), Some(Target::Shuffle));
-        assert_eq!(on(7, "REPEAT"), Some(Target::Repeat));
+        assert_eq!(on(8, "◀◀"), Some(Target::Previous));
+        assert_eq!(on(8, " ▶ "), Some(Target::Play));
+        assert_eq!(on(8, "▮▮"), Some(Target::Pause));
+        assert_eq!(on(8, " ■ "), Some(Target::Stop));
+        assert_eq!(on(8, "▶▶"), Some(Target::Next));
+        assert_eq!(on(8, "▲"), Some(Target::Open));
+        assert_eq!(on(8, "SHUFFLE"), Some(Target::Shuffle));
+        assert_eq!(on(8, "REPEAT"), Some(Target::Repeat));
         assert_eq!(on(5, "EQ"), Some(Target::ToggleEqualizer));
         assert_eq!(on(5, "PL"), Some(Target::TogglePlaylist));
         assert_eq!(on(1, "O"), Some(Target::MainMenu));
@@ -663,7 +713,9 @@ mod tests {
         assert_eq!(on(0, "▴"), Some(Target::Shade));
         assert_eq!(at(10, 0), Some(Target::TitleBar(Pane::Main)));
         let g = Geometry::new(buf.area);
+        assert_eq!(g.seek.height, 2);
         assert_eq!(at(40, g.seek.y), Some(Target::Seek));
+        assert_eq!(at(40, g.seek.y + 1), Some(Target::Seek));
         assert_eq!(at(g.volume.x + 1, g.volume.y), Some(Target::Volume));
         assert_eq!(at(g.balance.x + 1, g.balance.y), Some(Target::Balance));
         assert_eq!(at(g.time.x + 5, 2), Some(Target::Time));
@@ -676,22 +728,25 @@ mod tests {
     fn nothing_to_seek_in_leaves_an_empty_groove() {
         let mut view = sample_view(&[]);
         view.seek = None;
-        let (buf, hits) = draw(80, 9, &view);
+        let (buf, hits) = draw(80, 10, &view);
         let g = Geometry::new(buf.area);
-        assert_eq!(lines(&buf)[g.seek.y as usize], format!("│{}│", "━".repeat(78)));
-        assert_eq!(hits.at(40, g.seek.y).map(|h| h.0), Some(Target::Pane(Pane::Main)));
+        assert_eq!(lines(&buf)[g.seek.y as usize], format!("│{}│", "▁".repeat(78)));
+        assert_eq!(lines(&buf)[g.seek.y as usize + 1], format!("│{}│", "▔".repeat(78)));
+        for y in [g.seek.y, g.seek.y + 1] {
+            assert_eq!(hits.at(40, y).map(|h| h.0), Some(Target::Pane(Pane::Main)));
+        }
     }
 
     #[test]
     fn armed_modes_are_spelled_out() {
         let mut view = sample_view(&[]);
         view.stop_after_current = true;
-        let (buf, _) = draw(80, 9, &view);
-        assert!(lines(&buf)[7].contains("stop after track"));
+        let (buf, _) = draw(80, 10, &view);
+        assert!(lines(&buf)[8].contains("stop after track"));
         view.stop_after_current = false;
         view.manual_advance = true;
-        let (buf, _) = draw(80, 9, &view);
-        assert!(lines(&buf)[7].contains("manual advance"));
+        let (buf, _) = draw(80, 10, &view);
+        assert!(lines(&buf)[8].contains("manual advance"));
     }
 
     #[test]
@@ -699,7 +754,7 @@ mod tests {
         let colon = |time: &str| {
             let mut view = sample_view(&[]);
             view.time = time;
-            let (buf, _) = draw(80, 9, &view);
+            let (buf, _) = draw(80, 10, &view);
             find(&lines(&buf)[1], "▪")
         };
         assert_eq!(colon("01:07"), colon("-01:07"));
@@ -709,7 +764,7 @@ mod tests {
             let mut view = sample_view(&[]);
             view.time = time;
             for width in [80, 60, 44] {
-                let (buf, _) = draw(width, 9, &view);
+                let (buf, _) = draw(width, 10, &view);
                 let g = Geometry::new(buf.area);
                 let rows = lines(&buf);
                 for row in &rows[1..4] {
@@ -734,7 +789,7 @@ mod tests {
                 let mut view = sample_view(&[]);
                 view.title = title;
                 view.title_step = step;
-                let (buf, _) = draw(80, 9, &view);
+                let (buf, _) = draw(80, 10, &view);
                 let text = lines(&buf);
                 for (y, line) in text.iter().enumerate() {
                     assert!(!line.chars().any(char::is_control), "control character on row {y}");
@@ -782,11 +837,11 @@ mod tests {
     #[test]
     fn narrow_pane_keeps_buttons_and_toggles_apart() {
         let view = sample_view(&[]);
-        let (buf, hits) = draw(44, 8, &view);
-        let row = &lines(&buf)[6];
+        let (buf, hits) = draw(44, 9, &view);
+        let row = &lines(&buf)[7];
         assert!(row.contains(" ▲ "), "{row}");
         assert!(row.ends_with("■ SHUF  □ REP │"), "{row}");
-        assert_eq!(hits.at(41, 6).map(|h| h.0), Some(Target::Repeat));
+        assert_eq!(hits.at(41, 7).map(|h| h.0), Some(Target::Repeat));
         let g = Geometry::new(buf.area);
         assert_eq!(g.digit_width, 3);
         assert_eq!(g.spectrum_bars(), 12);
@@ -800,12 +855,12 @@ mod tests {
     #[test]
     fn a_middling_pane_moves_the_window_buttons_down_and_keeps_the_slider_names() {
         let view = sample_view(&[]);
-        let (buf, hits) = draw(60, 8, &view);
+        let (buf, hits) = draw(60, 9, &view);
         let rows = lines(&buf);
         let g = Geometry::new(buf.area);
         assert!(g.labels && g.toggles.width == 0, "{g:?}");
         assert!(rows[4].contains(" VOL ━") && rows[4].contains(" BAL ━"), "{}", rows[4]);
-        assert!(rows[6].ends_with("■ SHUF  □ REP  ■ EQ  □ PL │"), "{}", rows[6]);
+        assert!(rows[7].ends_with("■ SHUF  □ REP  ■ EQ  □ PL │"), "{}", rows[7]);
         assert!(hits.area_of(Target::TogglePlaylist).is_some());
         // The lit word alone when both do not fit.
         assert!(rows[2].ends_with("kHz    stereo│") && !rows[2].contains("mono"), "{}", rows[2]);
@@ -838,14 +893,14 @@ mod tests {
 
     #[test]
     fn geometry_reports_visualizer_capacity() {
-        let g = Geometry::new(Rect::new(0, 0, 80, 9));
+        let g = Geometry::new(Rect::new(0, 0, 80, 10));
         assert_eq!(g.well, Rect::new(3, 1, 39, 5));
         assert_eq!(g.vis, Rect::new(4, 4, 37, 2));
         assert_eq!(g.spectrum_bars(), SPECTRUM_BARS);
         assert_eq!(g.scope_points(), 74);
         assert_eq!(g.digit_width, 4);
-        assert_eq!(Geometry::new(Rect::new(0, 0, 80, 8)).vis, Rect::new(4, 4, 37, 1));
-        assert_eq!(Geometry::new(Rect::new(0, 0, 110, 9)).spectrum_bars(), SPECTRUM_BARS, "wider panes add no bars");
+        assert_eq!(Geometry::new(Rect::new(0, 0, 80, 9)).vis, Rect::new(4, 4, 37, 1));
+        assert_eq!(Geometry::new(Rect::new(0, 0, 110, 10)).spectrum_bars(), SPECTRUM_BARS, "wider panes add no bars");
         let tiny = Geometry::new(Rect::new(0, 0, 4, 2));
         assert_eq!(tiny.spectrum_bars(), 0);
         assert_eq!(tiny.scope_points(), 0);

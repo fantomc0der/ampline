@@ -1,9 +1,9 @@
 //! Drawing helpers shared by the panes: text fitting, the title marquee, large digits,
 //! sliders and the visualizer.
 
-use ratatui::buffer::Buffer;
+use ratatui::buffer::{Buffer, Cell};
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
+use ratatui::style::{Color, Modifier, Style};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -114,6 +114,14 @@ pub fn marquee(text: &str, width: usize, step: usize) -> String {
     out
 }
 
+/// Gives a cell a style in place of the one it had. A style only adds to the modifiers
+/// of a cell, so without this the bold or reverse video of what was drawn underneath
+/// shows through whatever is drawn over it: a dialog over a pane, for one.
+fn restyle(cell: &mut Cell, style: Style) {
+    cell.modifier = Modifier::empty();
+    cell.set_style(style);
+}
+
 /// Writes text at a position, clipped to `area`. Returns the cells used.
 pub fn put(buf: &mut Buffer, area: Rect, x: u16, y: u16, text: &str, style: Style) -> u16 {
     if y < area.y || y >= area.bottom() || x < area.x || x >= area.right() {
@@ -122,6 +130,11 @@ pub fn put(buf: &mut Buffer, area: Rect, x: u16, y: u16, text: &str, style: Styl
     let room = (area.right() - x) as usize;
     let fitted = fit(text, room);
     let used = width(&fitted) as u16;
+    for cx in x..x.saturating_add(used) {
+        if let Some(cell) = buf.cell_mut((cx, y)) {
+            cell.modifier = Modifier::empty();
+        }
+    }
     buf.set_string(x, y, fitted, style);
     used
 }
@@ -131,7 +144,7 @@ pub fn fill(buf: &mut Buffer, area: Rect, style: Style) {
     let area = area.intersection(buf.area);
     for y in area.top()..area.bottom() {
         for x in area.left()..area.right() {
-            buf[(x, y)].set_symbol(" ").set_style(style);
+            restyle(buf[(x, y)].set_symbol(" "), style);
         }
     }
 }
@@ -143,18 +156,23 @@ pub const BIG_ROWS: u16 = 3;
 /// is repeated to make the digit wider.
 type Segments = [(&'static str, &'static str, &'static str); 3];
 
+/// A corner sits in the middle of its cell, so every digit is two rows high and half
+/// a cell narrower than its cells at either side. A stroke that ends without a corner
+/// ends on a half line (`╻`, `╹`, `╺`, `╸`), which stops in the middle of the cell too.
+/// A whole line there would reach the edge of the cell and make the digit taller or
+/// wider than the others.
 fn segments(c: char) -> Option<Segments> {
     Some(match c {
         '0' => [("┏", "━", "┓"), ("┃", " ", "┃"), ("┗", "━", "┛")],
-        '1' => [(" ", " ", "┃"), (" ", " ", "┃"), (" ", " ", "┃")],
-        '2' => [("━", "━", "┓"), ("┏", "━", "┛"), ("┗", "━", "━")],
-        '3' => [("━", "━", "┓"), ("━", "━", "┫"), ("━", "━", "┛")],
-        '4' => [("┃", " ", "┃"), ("┗", "━", "┫"), (" ", " ", "┃")],
-        '5' => [("┏", "━", "━"), ("┗", "━", "┓"), ("━", "━", "┛")],
-        '6' => [("┏", "━", "━"), ("┣", "━", "┓"), ("┗", "━", "┛")],
-        '7' => [("━", "━", "┓"), (" ", " ", "┃"), (" ", " ", "┃")],
+        '1' => [(" ", " ", "╻"), (" ", " ", "┃"), (" ", " ", "╹")],
+        '2' => [("╺", "━", "┓"), ("┏", "━", "┛"), ("┗", "━", "╸")],
+        '3' => [("╺", "━", "┓"), ("╺", "━", "┫"), ("╺", "━", "┛")],
+        '4' => [("╻", " ", "╻"), ("┗", "━", "┫"), (" ", " ", "╹")],
+        '5' => [("┏", "━", "╸"), ("┗", "━", "┓"), ("╺", "━", "┛")],
+        '6' => [("┏", "━", "╸"), ("┣", "━", "┓"), ("┗", "━", "┛")],
+        '7' => [("╺", "━", "┓"), (" ", " ", "┃"), (" ", " ", "╹")],
         '8' => [("┏", "━", "┓"), ("┣", "━", "┫"), ("┗", "━", "┛")],
-        '9' => [("┏", "━", "┓"), ("┗", "━", "┫"), ("━", "━", "┛")],
+        '9' => [("┏", "━", "┓"), ("┗", "━", "┫"), ("╺", "━", "┛")],
         ' ' => [(" ", " ", " "); 3],
         _ => return None,
     })
@@ -274,6 +292,36 @@ pub fn hslider_value(area: Rect, x: u16, thumb_cells: u16) -> f32 {
     let travel = f32::from(area.width - thumb);
     let pointer = f32::from(x.saturating_sub(area.x).min(area.width - 1)) + 0.5;
     ((pointer - f32::from(thumb) / 2.0) / travel).clamp(0.0, 1.0)
+}
+
+/// Draws the seek bar. Given two rows, it draws a thin groove along the line where the
+/// rows meet and a thumb half in each row: half blocks are the only way to keep a thumb
+/// clear of what is above it and of what is below it at once. Given one row, it draws
+/// [`hslider`]. `value` runs from 0 to 1; `None` leaves the groove without a thumb.
+pub fn seek_bar(buf: &mut Buffer, area: Rect, value: Option<f32>, style: SliderStyle) {
+    let area = area.intersection(buf.area);
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    if area.height == 1 {
+        match value {
+            Some(value) => hslider(buf, area, value, style),
+            None => groove(buf, area, style),
+        }
+        return;
+    }
+    let (upper, lower) = (area.y, area.y + 1);
+    for x in area.left()..area.right() {
+        restyle(buf[(x, upper)].set_symbol("▁"), style.groove);
+        restyle(buf[(x, lower)].set_symbol("▔"), style.groove);
+    }
+    let Some(value) = value else { return };
+    let thumb = style.thumb_cells.clamp(1, area.width);
+    let first = area.x + (unit(value) * f32::from(area.width - thumb)).round() as u16;
+    for x in first..first + thumb {
+        restyle(buf[(x, upper)].set_symbol("▄"), style.thumb);
+        restyle(buf[(x, lower)].set_symbol("▀"), style.thumb);
+    }
 }
 
 /// The slider value in -1..=1 for a pointer at row `y`, for a slider drawn in `area`.
@@ -578,9 +626,40 @@ mod tests {
         let used = big_text(&mut buf, full, 0, 0, "1:07", 3, Style::new());
         assert_eq!(used, big_width("1:07", 3));
         assert_eq!(used, 13);
-        assert_eq!(row(&buf, 0), "  ┃ ▪ ┏━┓ ━━┓");
+        assert_eq!(row(&buf, 0), "  ╻ ▪ ┏━┓ ╺━┓");
         assert_eq!(row(&buf, 1), "  ┃   ┃ ┃   ┃");
-        assert_eq!(row(&buf, 2), "  ┃ ▪ ┗━┛   ┃");
+        assert_eq!(row(&buf, 2), "  ╹ ▪ ┗━┛   ╹");
+    }
+
+    #[test]
+    fn every_digit_is_as_tall_and_as_wide_as_the_others() {
+        // A whole line in the first or last row reaches the edge of its cell, and so
+        // does one at the left or right end of any row. A corner or a half line stops
+        // in the middle.
+        for c in "0123456789".chars() {
+            let rows = segments(c).unwrap();
+            for (left, middle, right) in [rows[0], rows[2]] {
+                assert!(![left, middle, right].contains(&"┃"), "{c} reaches the top or the bottom of its cells");
+            }
+            for (left, _, right) in rows {
+                assert!(left != "━" && right != "━", "{c} reaches the side of its cells");
+            }
+        }
+    }
+
+    #[test]
+    fn drawing_over_a_cell_drops_the_bold_and_reverse_video_it_had() {
+        let loud = Modifier::REVERSED | Modifier::BOLD;
+        let mut buf = Buffer::empty(Rect::new(0, 0, 6, 2));
+        let full = buf.area;
+        fill(&mut buf, full, Style::new().add_modifier(loud));
+        put(&mut buf, full, 0, 0, "ab", Style::new());
+        fill(&mut buf, Rect::new(0, 1, 6, 1), Style::new());
+        assert!(buf[(0, 0)].modifier.is_empty() && buf[(1, 0)].modifier.is_empty());
+        assert_eq!(buf[(2, 0)].modifier, loud, "a cell that was not drawn over keeps its own");
+        assert!((0..6).all(|x| buf[(x, 1)].modifier.is_empty()));
+        put(&mut buf, full, 0, 1, "c", Style::new().add_modifier(Modifier::BOLD));
+        assert_eq!(buf[(0, 1)].modifier, Modifier::BOLD, "a style still brings its own");
     }
 
     #[test]
@@ -588,9 +667,9 @@ mod tests {
         let mut buf = Buffer::empty(Rect::new(0, 0, 12, 3));
         let full = buf.area;
         assert_eq!(big_text(&mut buf, full, 0, 0, "-25", 4, Style::new()), 12);
-        assert_eq!(row(&buf, 0), "   ━━━┓ ┏━━━");
+        assert_eq!(row(&buf, 0), "   ╺━━┓ ┏━━╸");
         assert_eq!(row(&buf, 1), "━━ ┏━━┛ ┗━━┓");
-        assert_eq!(row(&buf, 2), "   ┗━━━ ━━━┛");
+        assert_eq!(row(&buf, 2), "   ┗━━╸ ╺━━┛");
     }
 
     #[test]
@@ -638,6 +717,40 @@ mod tests {
         let area = small.area;
         hslider(&mut small, area, 0.5, slider_style());
         assert_eq!(row(&small, 0), "█");
+    }
+
+    #[test]
+    fn the_seek_bar_draws_its_thumb_half_in_each_of_two_rows() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 10, 2));
+        let full = buf.area;
+        seek_bar(&mut buf, full, Some(0.5), slider_style());
+        assert_eq!([row(&buf, 0), row(&buf, 1)], ["▁▁▁▁▄▄▁▁▁▁", "▔▔▔▔▀▀▔▔▔▔"]);
+        seek_bar(&mut buf, full, Some(0.0), slider_style());
+        assert_eq!([row(&buf, 0), row(&buf, 1)], ["▄▄▁▁▁▁▁▁▁▁", "▀▀▔▔▔▔▔▔▔▔"]);
+        seek_bar(&mut buf, full, Some(7.0), slider_style());
+        assert_eq!([row(&buf, 0), row(&buf, 1)], ["▁▁▁▁▁▁▁▁▄▄", "▔▔▔▔▔▔▔▔▀▀"]);
+        seek_bar(&mut buf, full, None, slider_style());
+        assert_eq!([row(&buf, 0), row(&buf, 1)], ["▁".repeat(10), "▔".repeat(10)]);
+        // A click puts the thumb under the pointer.
+        for thumb in [1, 2, 4] {
+            let style = SliderStyle { thumb_cells: thumb, ..slider_style() };
+            for x in 0..10 {
+                seek_bar(&mut buf, full, Some(hslider_value(full, x, thumb)), style);
+                assert_eq!(buf[(x, 0)].symbol(), "▄", "thumb of {thumb} after a click at {x}: {}", row(&buf, 0));
+            }
+        }
+    }
+
+    #[test]
+    fn the_seek_bar_in_one_row_is_a_plain_slider() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 10, 1));
+        let full = buf.area;
+        seek_bar(&mut buf, full, Some(1.0), slider_style());
+        assert_eq!(row(&buf, 0), "────────██");
+        seek_bar(&mut buf, full, None, slider_style());
+        assert_eq!(row(&buf, 0), "──────────");
+        seek_bar(&mut buf, Rect::new(4, 4, 9, 9), Some(0.5), slider_style());
+        seek_bar(&mut buf, Rect::default(), Some(0.5), slider_style());
     }
 
     #[test]

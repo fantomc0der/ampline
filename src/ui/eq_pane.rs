@@ -1,5 +1,9 @@
 //! The equalizer pane: the on, auto and presets controls with a small graph of the
 //! curve between them, the preamp slider and one vertical slider per band.
+//!
+//! The sliders start in the row under the controls, and a filled cell touches the one
+//! above it. So a groove begins and ends in the middle of a row, and a thumb stops a
+//! little short of both ends.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -32,6 +36,10 @@ const BAND_LABELS: [&str; EQ_BANDS] = ["60", "170", "310", "600", "1k", "3k", "6
 /// Cells of the graph of the curve, its padding included.
 const GRAPH_WIDTH: u16 = 22;
 const KNOBS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+/// Eighths of a row that a thumb stays clear of either end of its slider.
+const KNOB_INSET: u16 = 2;
+/// Cells a slot needs for a thumb three cells wide that stays clear of its neighbors.
+const WIDE_SLOT: u16 = 4;
 
 /// Where each part of the equalizer pane goes inside its border. Parts that do not fit
 /// are empty.
@@ -163,11 +171,13 @@ pub fn render(buf: &mut Buffer, area: Rect, view: &EqView, theme: &Theme, hits: 
     let slots = || std::iter::once(g.preamp).chain(g.bands);
     let gains: [f32; SLIDERS] =
         std::array::from_fn(|i| gain(if i == 0 { view.eq.preamp_db } else { view.eq.bands_db[i - 1] }));
+    // Every thumb is the same width, so one narrow slot makes them all narrow.
+    let wide = slots().all(|slot| slot.width >= WIDE_SLOT);
     for (i, slot) in slots().enumerate() {
         if slot.width == 0 {
             continue;
         }
-        render_slider(buf, slot, gains[i], view.eq.enabled, theme);
+        render_slider(buf, slot, gains[i], view.eq.enabled, wide, theme);
         let target = if i == 0 { Target::EqPreamp } else { Target::EqBand(i - 1) };
         hits.push(slot, target);
     }
@@ -258,28 +268,50 @@ fn render_scale(buf: &mut Buffer, area: Rect, theme: &Theme, hits: &mut HitMap) 
     }
 }
 
-/// Draws one slider in the middle column of its slot. The whole groove takes the color
-/// of the gain. The thumb is one row high and moves in eighths of a row: between rows
-/// its upper part is a block in the row above and its lower part is the row below
-/// drawn in reverse around the gap under the thumb.
-fn render_slider(buf: &mut Buffer, slot: Rect, db: f32, enabled: bool, theme: &Theme) {
+/// Draws one slider in the middle column of its slot: a groove one cell wide, as dark
+/// as a display, with a line down it in the color of the gain, and a thumb. The groove
+/// runs from the middle of the first row to the middle of the last. A theme whose
+/// displays are no darker than the body gets the line alone.
+///
+/// The thumb is one row high and moves in eighths of a row: between rows its upper part
+/// is a block in the row above and its lower part is the row below drawn in reverse
+/// around the gap under the thumb. A cell has two colors, so the line gives way in a
+/// cell that the thumb shares.
+fn render_slider(buf: &mut Buffer, slot: Rect, db: f32, enabled: bool, wide: bool, theme: &Theme) {
     let x = column(slot);
     let value = (db + EQ_MAX_DB) / (2.0 * EQ_MAX_DB);
-    let style = |color| Style::new().fg(if enabled { color } else { theme.dim }).bg(theme.bg);
-    for row in 0..slot.height {
-        widgets::put(buf, slot, x, slot.y + row, "┃", style(theme.ramp(value)));
+    let (first, last) = (slot.y, slot.bottom() - 1);
+    let grooved = theme.well != theme.bg;
+    let end = |y: u16| first != last && (y == first || y == last);
+    let on_body = |color| Style::new().fg(color).bg(theme.bg);
+    let line = if enabled { theme.ramp(value) } else { theme.dim };
+    for y in first..=last {
+        let (symbol, style) = match (grooved, end(y)) {
+            (true, true) => (if y == first { "▄" } else { "▀" }, on_body(theme.well)),
+            (true, false) => ("┃", theme.on_well(line)),
+            (false, true) => (if y == first { "╻" } else { "╹" }, on_body(line)),
+            (false, false) => ("┃", on_body(line)),
+        };
+        widgets::put(buf, slot, x, y, symbol, style);
     }
+
+    let travel = (slot.height - 1) * 8;
+    let inset = KNOB_INSET.min(travel / 2);
     // The bottom edge of the thumb, in eighths of a row above the bottom of the slider.
-    let edge = (value * f32::from((slot.height - 1) * 8)).round() as u16;
-    let (row, part) = (slot.bottom() - 1 - edge / 8, usize::from(edge % 8));
-    let thumb = style(theme.knob);
-    let wide = slot.width >= 3 && x > slot.x;
-    for cx in if wide { x - 1..=x + 1 } else { x..=x } {
+    let edge = inset + (value * f32::from(travel - 2 * inset)).round() as u16;
+    let (row, part) = (last - edge / 8, usize::from(edge % 8));
+    let knob = if enabled { theme.knob } else { theme.dim };
+    for cx in if wide && x > slot.x { x - 1..=x + 1 } else { x..=x } {
+        // What shows beside the thumb in a cell that it shares.
+        let thumb = |y: u16| {
+            let in_groove = grooved && cx == x && !end(y);
+            Style::new().fg(knob).bg(if in_groove { theme.well } else { theme.bg })
+        };
         if part == 0 {
-            widgets::put(buf, slot, cx, row, "█", thumb);
+            widgets::put(buf, slot, cx, row, "█", thumb(row));
         } else {
-            widgets::put(buf, slot, cx, row, KNOBS[part - 1], thumb.add_modifier(Modifier::REVERSED));
-            widgets::put(buf, slot, cx, row - 1, KNOBS[part - 1], thumb);
+            widgets::put(buf, slot, cx, row, KNOBS[part - 1], thumb(row).add_modifier(Modifier::REVERSED));
+            widgets::put(buf, slot, cx, row - 1, KNOBS[part - 1], thumb(row - 1));
         }
     }
 }
@@ -379,18 +411,66 @@ mod tests {
         assert_eq!(words(&text[8]), ["PRE", "60", "170", "310", "600", "1k", "3k", "6k", "12k", "14k", "16k"]);
 
         let g = Geometry::new(buf.area);
-        assert_eq!(slider_column(&buf, g.bands[0]), ["█", "┃", "┃", "┃", "┃"]);
-        assert_eq!(slider_column(&buf, g.bands[1]), ["┃", "┃", "█", "┃", "┃"]);
-        assert_eq!(slider_column(&buf, g.bands[2]), ["┃", "┃", "┃", "┃", "█"]);
+        // The groove ends in half cells, and the thumb stops two eighths of a row short
+        // of either end: at +12 dB it is six eighths in the first row and two in the next.
+        assert_eq!(slider_column(&buf, g.bands[0]), ["▆", "▆", "┃", "┃", "▀"]);
+        assert_eq!(slider_column(&buf, g.bands[1]), ["▄", "┃", "█", "┃", "▀"]);
+        assert_eq!(slider_column(&buf, g.bands[2]), ["▄", "┃", "┃", "▂", "▂"]);
         // The thumb is three cells wide; the groove is one.
         let (x, y) = (column(g.bands[1]), g.bands[1].y);
         assert_eq!([buf[(x - 1, y + 2)].symbol(), buf[(x + 1, y + 2)].symbol()], ["█", "█"]);
         assert_eq!([buf[(x - 1, y + 1)].symbol(), buf[(x + 1, y + 1)].symbol()], [" ", " "]);
-        // Between rows the thumb is split: +3.5 dB is 5 eighths above the middle row.
+        // Between rows the thumb is split: +3.5 dB is 4 eighths above the middle row.
         let x = column(g.bands[3]);
-        assert_eq!(slider_column(&buf, g.bands[3]), ["┃", "▅", "▅", "┃", "┃"]);
+        assert_eq!(slider_column(&buf, g.bands[3]), ["▄", "▄", "▄", "┃", "▀"]);
         assert!(buf[(x, y + 2)].modifier.contains(Modifier::REVERSED), "the lower cell shows the gap under the thumb");
         assert!(!buf[(x, y + 1)].modifier.contains(Modifier::REVERSED));
+    }
+
+    #[test]
+    fn the_groove_is_a_dark_slot_that_stops_short_of_the_rows_around_it() {
+        let theme = theme::by_name("classic");
+        let eq = settings();
+        let (buf, _) = draw(80, 10, &view(&eq));
+        let slot = Geometry::new(buf.area).bands[1];
+        let (x, y) = (column(slot), slot.y);
+        // Half blocks in the color of a display on the body: the lower half of the
+        // first row and the upper half of the last.
+        for (row, cap) in [(y, "▄"), (y + 4, "▀")] {
+            assert_eq!((buf[(x, row)].symbol(), buf[(x, row)].fg, buf[(x, row)].bg), (cap, theme.well, theme.bg));
+        }
+        assert_eq!((buf[(x, y + 1)].symbol(), buf[(x, y + 1)].bg), ("┃", theme.well));
+        assert_eq!(buf[(x - 1, y + 1)].bg, theme.bg, "the groove is one cell wide");
+
+        // A theme without darker displays draws the line alone, ending in half lines.
+        let mut buf = Buffer::empty(Rect::new(0, 0, 80, 10));
+        let full = buf.area;
+        render(&mut buf, full, &view(&eq), &theme::by_name("mono"), &mut HitMap::default());
+        assert_eq!(slider_column(&buf, slot), ["╻", "┃", "█", "┃", "╹"]);
+    }
+
+    #[test]
+    fn no_thumb_touches_the_controls_above_or_the_thumb_beside_it() {
+        let theme = theme::by_name("classic");
+        let mut eq = settings();
+        eq.preamp_db = 12.0;
+        eq.bands_db = [12.0; EQ_BANDS];
+        // The widths the pane is drawn at: the layout has no equalizer under 44 columns.
+        for w in [120, 80, 60, 52, 50, 44] {
+            let (buf, _) = draw(w, 10, &view(&eq));
+            let g = Geometry::new(buf.area);
+            let slots: Vec<Rect> = std::iter::once(g.preamp).chain(g.bands).collect();
+            for slot in &slots {
+                for x in slot.left()..slot.right() {
+                    let top = &buf[(x, slot.y)];
+                    assert!(top.symbol() != "█" && top.bg == theme.bg, "width {w}: column {x} touches the row above");
+                }
+            }
+            // Thumbs of neighboring sliders keep a cell between them.
+            let knob: Vec<bool> = (0..w).map(|x| buf[(x, g.preamp.y)].fg == theme.knob).collect();
+            let runs = knob.chunk_by(|a, b| a == b).filter(|run| run[0]).count();
+            assert_eq!(runs, SLIDERS, "width {w}");
+        }
     }
 
     #[test]
@@ -509,18 +589,18 @@ mod tests {
         let g = Geometry::new(buf.area);
         let slot = g.bands[0];
         assert_eq!(buf[(column(slot), slot.y)].fg, theme.knob);
-        // The whole groove takes the color of the gain: +12, 0 and -12 dB here.
-        assert_eq!(buf[(column(slot), slot.y + 4)].fg, theme.ramp(1.0));
-        assert_eq!(buf[(column(g.bands[1]), slot.y)].fg, theme.ramp(0.5));
-        assert_eq!(buf[(column(g.bands[2]), slot.y)].fg, theme.ramp(0.0));
+        // The whole line takes the color of the gain: +12, 0 and -12 dB here.
+        assert_eq!(buf[(column(slot), slot.y + 3)].fg, theme.ramp(1.0));
+        assert_eq!(buf[(column(g.bands[1]), slot.y + 1)].fg, theme.ramp(0.5));
+        assert_eq!(buf[(column(g.bands[2]), slot.y + 1)].fg, theme.ramp(0.0));
 
         eq.enabled = false;
         eq.auto = true;
         let (buf, _) = draw(80, 10, &view(&eq));
         assert_eq!(buf[(1, 1)].fg, theme.led_off);
         assert_eq!(buf[(7, 1)].fg, theme.led_on);
-        assert_eq!(buf[(column(slot), slot.y)].fg, theme.dim);
-        assert_eq!(buf[(column(slot), slot.y + 1)].fg, theme.dim);
+        assert_eq!(buf[(column(slot), slot.y)].fg, theme.dim, "the thumb");
+        assert_eq!(buf[(column(slot), slot.y + 3)].fg, theme.dim, "the line");
     }
 
     #[test]
