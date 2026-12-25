@@ -56,6 +56,8 @@ cp target/readme/readme.png docs/screenshot.png
 
 The README shows it at half its width in pixels.
 
+Draw it again in the same change whenever the three panes look different, so that the README never shows a fault that is already fixed. The scene plays in real time, so two runs differ in the height of a few visualizer bars. That alone is no reason to replace the picture.
+
 ## Spacing rules
 
 A terminal cell that is filled is filled to its edges, so two filled cells on neighboring rows touch with nothing between them. A cell also has only two colors, so a gap of a few pixels can only be made with a block character that fills part of the cell. The panes follow these rules, and the tests named here hold them.
