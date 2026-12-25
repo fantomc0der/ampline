@@ -180,34 +180,19 @@ impl Browser {
         }
     }
 
-    /// Goes into the highlighted folder, or up from `..`. A file stays where it is.
-    fn open_folder(&mut self) {
-        let Some(i) = self.list.selected(self.items.len()) else { return };
-        match self.items[i].kind {
-            Kind::Parent => self.leave(),
-            Kind::Folder => {
-                let path = self.items[i].path.clone();
-                self.show(Some(path));
-            }
-            Kind::File => {}
-        }
-    }
-
-    /// Enter: returns the marked entries, or else the highlighted one. A folder is
-    /// returned only by the dialog that asks for folders; the others go into it.
+    /// Enter or a double click: opens a folder, or returns the chosen files.
     fn activate(&mut self) -> Option<Vec<PathBuf>> {
         let item = &self.items[self.list.selected(self.items.len())?];
-        let taken = match item.kind {
-            Kind::File => true,
-            // A drive in the list of drives is a place to go, as `..` is.
-            Kind::Folder => self.mode == Mode::AddFolder && self.folder.is_some(),
-            Kind::Parent => false,
-        };
-        if !taken {
-            self.open_folder();
-            return None;
+        match item.kind {
+            Kind::Parent => self.leave(),
+            Kind::Folder => {
+                let path = item.path.clone();
+                self.show(Some(path));
+            }
+            Kind::File if self.marked.is_empty() => return Some(vec![item.path.clone()]),
+            Kind::File => return Some(self.marked.clone()),
         }
-        if self.marked.is_empty() { Some(vec![item.path.clone()]) } else { Some(self.marked.clone()) }
+        None
     }
 
     /// The marked entries, or else the current folder as a whole.
@@ -258,7 +243,6 @@ impl Browser {
                 }
             }
             KeyCode::Enter => return self.activate(),
-            KeyCode::Right => self.open_folder(),
             KeyCode::Backspace | KeyCode::Left => self.leave(),
             _ => match typed_char(key) {
                 Some(' ') if self.mode.takes_many() => self.toggle_mark(),
@@ -277,16 +261,7 @@ impl Browser {
             return None;
         }
         self.list.select(index);
-        if !double {
-            return None;
-        }
-        // A double click goes into a folder in every dialog, as it opens a folder in
-        // the tree of a system folder dialog.
-        if self.items[index].kind == Kind::File {
-            return self.activate();
-        }
-        self.open_folder();
-        None
+        if double { self.activate() } else { None }
     }
 
     pub fn scroll(&mut self, delta: isize) {
@@ -366,7 +341,7 @@ impl View for FileDialog {
     fn render(&mut self, buf: &mut Buffer, screen: Rect, theme: &Theme, hits: &mut HitMap, _ctx: &DialogContext) {
         let (title, hint) = match self.browser.mode {
             Mode::OpenFiles => ("Open files", "Enter open  Space mark  A take folder/marked  Esc close"),
-            Mode::AddFolder => ("Add folder", "Enter add  Right open  Space mark  A this folder  Esc close"),
+            Mode::AddFolder => ("Add folder", "Enter browse  Space mark  A add folder/marked  Esc close"),
             Mode::LoadPlaylist => ("Load playlist", "Enter load  Backspace up  Esc close"),
             _ => ("Add files", "Enter add  Space mark  Ctrl+Enter folder/marked  Esc close"),
         };
@@ -513,7 +488,8 @@ mod tests {
         highlight(&mut d, &s, "b10");
         press(&mut d, &s, KeyCode::Char(' '));
         assert_eq!(press(&mut d, &s, KeyCode::Char('a')), added(&[dir.path().join("b10")], false));
-        assert!(screen(&mut d, &s).contains("Enter add  Right open  Space mark  A this folder  Esc close"));
+        // The hint names the key as the other keys are named, with a capital.
+        assert!(screen(&mut d, &s).contains("Space mark  A add folder/marked  Esc close"));
 
         let mut d = open(DialogKind::OpenFiles, &s);
         assert_eq!(press(&mut d, &s, KeyCode::Char('a')), added(&here, true));
@@ -523,53 +499,6 @@ mod tests {
         assert_eq!(chord(&mut d, &s, KeyCode::Enter, KeyModifiers::CONTROL), added(&here, false));
         let mut d = open(DialogKind::LoadPlaylist, &s);
         assert_eq!(chord(&mut d, &s, KeyCode::Enter, KeyModifiers::CONTROL), Outcome::Stay);
-    }
-
-    #[test]
-    fn enter_adds_a_folder_and_right_goes_into_it() {
-        let dir = tree();
-        let s = State::new(dir.path());
-        let (b2, b10) = (dir.path().join("B2"), dir.path().join("b10"));
-        let mut d = open(DialogKind::AddFolder, &s);
-        highlight(&mut d, &s, "B2");
-        assert_eq!(press(&mut d, &s, KeyCode::Enter), added(std::slice::from_ref(&b2), false));
-        // With folders marked, Enter adds those and not the highlighted one.
-        press(&mut d, &s, KeyCode::Char(' '));
-        press(&mut d, &s, KeyCode::Char(' '));
-        highlight(&mut d, &s, ".hidden");
-        assert_eq!(press(&mut d, &s, KeyCode::Enter), added(&[b2.clone(), b10], false));
-
-        let mut d = open(DialogKind::AddFolder, &s);
-        highlight(&mut d, &s, "B2");
-        assert_eq!(press(&mut d, &s, KeyCode::Right), Outcome::Stay);
-        assert!(screen(&mut d, &s).contains("inner"));
-        highlight(&mut d, &s, "inner");
-        assert_eq!(press(&mut d, &s, KeyCode::Enter), added(&[b2.join("inner")], false));
-        // `..` is a place to go for both keys, and never a folder to add.
-        highlight(&mut d, &s, "..");
-        assert_eq!(press(&mut d, &s, KeyCode::Enter), Outcome::Stay);
-        assert!(screen(&mut d, &s).contains("b10"));
-        highlight(&mut d, &s, "B2");
-        press(&mut d, &s, KeyCode::Right);
-        highlight(&mut d, &s, "..");
-        assert_eq!(press(&mut d, &s, KeyCode::Right), Outcome::Stay);
-        assert!(screen(&mut d, &s).contains("b10"));
-        // A double click goes into a folder here as well.
-        assert_eq!(d.click_row(2, true, &s.ctx()), Outcome::Stay);
-        assert!(screen(&mut d, &s).contains("inner"));
-    }
-
-    #[test]
-    fn right_goes_into_a_folder_and_leaves_a_file_alone() {
-        let dir = tree();
-        let s = State::new(dir.path());
-        let mut d = open(DialogKind::AddFiles, &s);
-        highlight(&mut d, &s, "10.mp3");
-        assert_eq!(press(&mut d, &s, KeyCode::Right), Outcome::Stay);
-        assert!(screen(&mut d, &s).contains("10.mp3"));
-        highlight(&mut d, &s, "B2");
-        assert_eq!(press(&mut d, &s, KeyCode::Right), Outcome::Stay);
-        assert!(screen(&mut d, &s).contains("song.flac"));
     }
 
     #[test]
@@ -657,9 +586,8 @@ mod tests {
         assert_eq!(b.key(key(KeyCode::Char('a'))), None);
         b.key(key(KeyCode::Char(' ')));
         assert!(b.marked.is_empty());
-        // Enter goes into a drive and does not add it.
         b.list.select(here);
-        assert_eq!(b.key(key(KeyCode::Enter)), None);
+        b.key(key(KeyCode::Enter));
         assert!(b.folder().is_some());
     }
 

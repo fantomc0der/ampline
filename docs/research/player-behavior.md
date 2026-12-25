@@ -122,7 +122,7 @@ Whether "stop after current" is one-shot, and whether the pointer then moves to 
 | Menu | Entry | Effect |
 |---|---|---|
 | Add | File | Append chosen files. |
-| | Directory | Append a folder. Recursion is optional since 2.20. The folder is chosen in the system's folder dialog, a tree in which Enter is the OK button and takes the highlighted folder, Right and Left open and close a branch, and a double click opens one. [unverified: the standard Windows folder dialog as remembered, not checked against the player] |
+| | Directory | Append a folder. Recursion is optional since 2.20. |
 | | Location (URL) | Append an internet address or stream. `http://` is assumed if left out. |
 | Remove | Selected | Remove selected entries. |
 | | Crop | Keep only selected entries. |

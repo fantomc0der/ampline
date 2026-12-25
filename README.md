@@ -236,7 +236,7 @@ These follow the classic numeric keypad layout.
 
 ### Dialogs
 
-`Esc` closes any dialog or menu. Lists move with the arrow keys, `PageUp`, `PageDown`, `Home` and `End`. In the file browser, `Enter` opens a folder or takes a file, `Right` goes into a folder, `Backspace` or `Left` goes to the parent folder, `Space` marks entries, and `A` or `Ctrl+Enter` takes the marked entries (or the whole folder when nothing is marked). Add folder is the exception: there `Enter` adds the marked folders, or the highlighted one when nothing is marked, and `Right` is the key that goes into a folder. Text fields accept pasted text.
+`Esc` closes any dialog or menu. Lists move with the arrow keys, `PageUp`, `PageDown`, `Home` and `End`. In the file browser, `Enter` opens a folder or takes a file, `Backspace` or `Left` goes to the parent folder, `Space` marks entries, and `A` or `Ctrl+Enter` takes the marked entries (or the whole folder when nothing is marked). Text fields accept pasted text.
 
 ## Mouse
 

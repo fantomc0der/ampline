@@ -45,7 +45,6 @@ Ampline follows the behavior of the classic desktop players of the late 1990s (s
 | Add, Rem, Sel, Misc and List button menus | The same five buttons, each opening its menu above itself, and all the commands together in the playlist menu (`F9`). The commands are grouped for this program and are not a copy of the original menus | Sorting sits under Misc with the file info; there is no "new list" entry because Clear does the same. |
 | Drag files from the file manager | Drop files on the terminal window (they arrive as pasted paths), or use the built-in file browser | A terminal has no drag-and-drop protocol. |
 | System file dialogs | A built-in browser: folders first, parent with `Backspace`, mark with `Space`, drive roots on Windows | A terminal program cannot show system dialogs. |
-| A folder dialog with a tree: `Enter` adds the highlighted folder, `Right` and `Left` open and close a branch | A list of one folder at a time: `Enter` adds the highlighted folder, `Right` goes into it and `Left` goes to its parent. `Space` marks several folders to add together, and `A` adds the folder shown | A tree of every drive does not fit a small terminal. One folder was all the system dialog took. |
 | Edit an entry's path in place (`Ctrl+E`) | Not available; remove and add again | Rarely used. |
 | Playlist search and "send to" | Jump to file (`J`) filters by typing; there is no "send to" | |
 | HTML playlist export, playlist font and color settings | Not available | |
