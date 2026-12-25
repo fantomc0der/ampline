@@ -38,6 +38,9 @@ What the product does, in short (the README has the full list):
 - Equalizer: preamp and 10 bands, on and auto switches, presets, `.eqf` import and export.
 - Playlist editor: the Add, Rem, Sel, Misc and List menus, selection, drag to reorder, sorting, a play queue, jump to file, `.m3u`, `.m3u8` and `.pls` files.
 - A one-line compact mode, four color themes (`classic`, `amber`, `ice`, `mono`), and menus on keys, buttons and the right mouse button.
+- Spotify playlists: one row in the Add menu loads a playlist of the user's account into the playlist editor, and its tracks play on a Spotify device that Ampline controls.
+
+Spotify playlists are the one feature here that Winamp 2.x never had. The project owner asked for it on 2026-12-24, with the condition that the interface change as little as possible. It is therefore a row in an existing menu and one dialog in the style of the others; no pane, key or control was added, moved or renamed for it. Anything further for Spotify is held to the same condition.
 
 What a terminal imposes, and no design may assume away:
 

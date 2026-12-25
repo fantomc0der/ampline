@@ -4,10 +4,11 @@
 //! of the time, an equalizer knob at every height.
 
 use std::path::Path;
+use std::time::Duration;
 
 use ampline::config::{Config, VisStyle};
-use ampline::core::{EQ_BANDS, EqSettings};
-use ampline::playlist::model::Playlist;
+use ampline::core::{EQ_BANDS, EqSettings, Location};
+use ampline::playlist::model::{Entry, Playlist};
 use ampline::spotify::{PlaylistSummary, Stage};
 use ampline::ui::action::DialogKind;
 use ampline::ui::dialogs::{Dialog, DialogContext};
@@ -15,6 +16,7 @@ use ampline::ui::eq_pane::{self, EqView};
 use ampline::ui::hit::HitMap;
 use ampline::ui::layout::{EQ_HEIGHT, MAIN_HEIGHT, MAIN_TALL};
 use ampline::ui::main_pane::{self, MainView, Status, VisData};
+use ampline::ui::playlist_pane::{self, PlaylistView};
 use ampline::ui::theme::Theme;
 use ampline::ui::widgets;
 use ampline::vis::Bar;
@@ -128,7 +130,7 @@ pub fn all() -> Vec<Scene> {
             spotify(buf, theme, signed_out(id, Some("Spotify did not accept the sign-in")));
         }),
         sheet("spotify-waiting", (80, 24), |buf, theme| {
-            spotify(buf, theme, Stage::WaitingForBrowser { address: "http://127.0.0.1:8898/sign-in".into() });
+            spotify(buf, theme, Stage::WaitingForBrowser { address: "http://127.0.0.1:8898/".into() });
         }),
         sheet("spotify-list", (80, 24), |buf, theme| spotify(buf, theme, playlists())),
         sheet("spotify-list-44x12", (44, 12), |buf, theme| spotify(buf, theme, playlists())),
@@ -141,6 +143,8 @@ pub fn all() -> Vec<Scene> {
             spotify(buf, theme, Stage::Failed(message.into()));
         }),
         Scene { theme: "mono", ..sheet("spotify-list-mono", (80, 24), |buf, theme| spotify(buf, theme, playlists())) },
+        sheet("spotify-playing", (80, MAIN_HEIGHT + 9), spotify_playing),
+        Scene { theme: "mono", ..sheet("spotify-playing-mono", (80, MAIN_HEIGHT + 9), spotify_playing) },
     ];
 
     // The picture in the README: the Rock preset, repeat on, a few seconds into a track.
@@ -197,6 +201,46 @@ fn spotify(buf: &mut Buffer, theme: &Theme, stage: Stage) {
     };
     let full = buf.area;
     Dialog::open(DialogKind::SpotifyPlaylists, &ctx).render(buf, full, theme, &mut HitMap::default(), &ctx);
+}
+
+/// A Spotify track playing: the main pane knows its time and its title and nothing of
+/// its sound, and the playlist says where its tracks come from.
+fn spotify_playing(buf: &mut Buffer, theme: &Theme) {
+    let quiet = vec![Bar { level: 0.0, peak: 0.0 }; main_pane::SPECTRUM_BARS];
+    let view = MainView {
+        title: "2. Paper Lanterns - Low Tide (3:36)",
+        kbps: None,
+        khz: None,
+        channels: Some(0),
+        vis: VisData::Spectrum { bars: &quiet, peaks: true, style: VisStyle::Normal },
+        repeat: false,
+        equalizer_shown: false,
+        ..main_view("1:12", Some(0.33), &quiet)
+    };
+    let full = buf.area;
+    let mut hits = HitMap::default();
+    main_pane::render(buf, Rect { height: MAIN_HEIGHT, ..full }, &view, theme, &mut hits);
+
+    let titles = [
+        ("Harbor Radio - Night Ferry", 251),
+        ("Paper Lanterns - Low Tide", 216),
+        ("Ostinato Club - Second Floor", 187),
+        ("Vector Bloom - Signal From Nowhere", 164),
+        ("Harbor Radio - Slow Lights", 302),
+        ("Glasshouse Choir - Morning After Rain", 229),
+        ("Ostinato Club - Stairwell", 198),
+    ];
+    let mut playlist = Playlist::with_seed(1);
+    let entries = titles.iter().enumerate().map(|(i, (title, secs))| {
+        let uri = format!("spotify:track:{:022}", i + 1);
+        Entry::new(Location::Spotify(uri), title.to_string(), Some(Duration::from_secs(*secs)))
+    });
+    playlist.add(entries.collect());
+    playlist.set_current(Some(1));
+    playlist.set_cursor(1);
+    let list = PlaylistView { playlist: &playlist, scroll: 0, focused: false };
+    let below = Rect { y: full.y + MAIN_HEIGHT, height: full.height - MAIN_HEIGHT, ..full };
+    playlist_pane::render(buf, below, &list, theme, &mut hits);
 }
 
 /// A spectrum that looks like music: strong lows falling away to the highs.
