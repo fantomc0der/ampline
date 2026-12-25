@@ -1,0 +1,69 @@
+# Development
+
+## Build, lint, test
+
+```sh
+cargo build
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+The tests need no sound device: they pull audio by hand or use the silent output. `cargo test -- --ignored` also opens the real sound device and plays silence through it.
+
+## Seeing the interface
+
+A test can say which character is in which cell, but not whether two things touch, whether a digit is taller than its neighbor, or whether a pane looks right. For that there is a screenshot tool. It runs the program without a terminal, presses keys, and saves what the screen would show as a PNG.
+
+```sh
+cargo run --example shot                     # every scene, into target/shots
+cargo run --example shot -- seek presets     # the scenes with one of these in their name
+cargo run --example shot -- --list           # the names of the scenes
+cargo run --example shot -- --help           # the options
+```
+
+A full run takes about half a minute, most of it waiting for the visualizer to settle. A filter makes it quick.
+
+### Scenes and sheets
+
+`examples/shot/scenes.rs` holds the scenes. There are two kinds.
+
+- An app scene starts the whole program with a playlist of generated tracks and the silent output, presses the keys it lists, lets it run for a moment and takes the picture. `playing-80x24`, `presets-over-eq` and `menu-main` are app scenes. Use one to check a state that keys can reach: a dialog over the panes, a focused pane, a terminal size.
+- A sheet draws panes straight into a buffer, several states to a picture. `sheet-seek` shows the main pane with the seek thumb in six places and every digit in the time, `sheet-digits` every digit at both widths, `sheet-eq` the equalizer thumbs at every height, `sheet-main-short` and `sheet-main-tall` the main pane at six widths. Use one for states that take long to reach in the running program, and to see every case of something at once.
+
+Adding a scene is one line in `all()`: a name, a size and the keys. Add one whenever you fix something that only shows in a state no scene covers.
+
+### How true the pictures are
+
+The tool paints the pictures itself (`examples/shot/raster.rs`), so it is a model of a terminal. It models Windows Terminal with Cascadia Mono: at the default `--px 24` a cell is 14 by 28 pixels, which is that terminal at 12 points on a display scaled to 150%. Text comes from the font. Box-drawing characters and block elements are painted to the edges of the cell with the line weights that terminal uses, so lines meet and blocks tile the way they do there. `--grid` draws the cell edges over the picture, which helps when counting cells.
+
+Other terminals differ: some take those characters from the font, and some leave a gap between rows. A picture that looks right here says the layout is right, not that every terminal draws it the same.
+
+To check the model against the real thing, show a scene in a real terminal:
+
+```sh
+cargo run --example shot -- --live sheet-digits            # in this terminal, for four seconds
+pwsh examples/shot/capture.ps1 presets-over-eq             # in a new Windows Terminal window, saved as a PNG
+```
+
+`capture.ps1` opens a window, takes its picture by asking the window to draw itself (so nothing else on the screen is in it), and writes `target/shots/real-<scene>.png`. The window closes by itself.
+
+### The picture in the README
+
+```sh
+cargo run --example shot -- --px 32 --out target/readme readme
+cp target/readme/readme.png docs/screenshot.png
+```
+
+The README shows it at half its width in pixels.
+
+## Spacing rules
+
+A terminal cell that is filled is filled to its edges, so two filled cells on neighboring rows touch with nothing between them. A cell also has only two colors, so a gap of a few pixels can only be made with a block character that fills part of the cell. The panes follow these rules, and the tests named here hold them.
+
+- A display (the dark areas), a button and a slider thumb keep a blank row between them, or one of them is drawn in part blocks. `main_pane::tests::nothing_filled_touches_the_row_above_or_below_it` walks every cell of the main pane.
+- The seek bar takes two rows. Its groove is a thin line where the rows meet and its thumb is half in each row (`▄` over `▀`), which keeps it clear of the display and sliders above and of the buttons below.
+- An equalizer groove starts and ends in the middle of a row, and a thumb stops two eighths of a row short of both ends. A thumb is three cells wide only where every slider has four cells, so that neighbors never touch.
+- A readout gets a dark display of its own only where a blank row keeps it off the display above it: the track facts in the tall main pane, the times in a playlist pane of eight rows or more. Elsewhere it is colored text on the body.
+- A playlist row ends in a blank cell, as it starts with one, so that a length does not touch the scrollbar.
+- A stroke of a time digit that ends without a corner ends in a half line (`╻`, `╹`, `╺`, `╸`). A corner sits in the middle of its cell; a whole line would reach the edge and make that digit taller or wider than the others.
+- Anything drawn over something else goes through `widgets::fill` or `widgets::put`. A style only adds to the attributes of a cell, and these two clear what was there first. Without that the bold or reverse video underneath shows through, which is how equalizer thumbs once showed through dialogs. `app::tests::a_dialog_shows_nothing_of_the_panes_under_it` holds this.
