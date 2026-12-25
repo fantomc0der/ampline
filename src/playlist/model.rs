@@ -813,6 +813,7 @@ fn split_location(location: &Location) -> (String, String) {
             let (folder, name) = url.rsplit_once('/').unwrap_or(("", url));
             (folder.replace('/', "\u{1}"), name.to_string())
         }
+        Location::Spotify(uri) => (String::new(), uri.clone()),
     }
 }
 

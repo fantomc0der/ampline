@@ -422,6 +422,7 @@ impl App {
                 help: &self.help,
                 info: &self.info,
                 duration: self.player.duration(),
+                spotify: self.player.spotify_stage(),
             };
             dialog.render(buf, self.area, &self.theme, &mut self.hits, &ctx);
         }
@@ -441,6 +442,7 @@ impl App {
             help: &self.help,
             info: &self.info,
             duration: self.player.duration(),
+            spotify: self.player.spotify_stage(),
         };
         let result = f(&mut dialog, &ctx);
         self.dialog = Some(dialog);
@@ -497,6 +499,7 @@ impl App {
             help: &self.help,
             info: &self.info,
             duration: self.player.duration(),
+            spotify: self.player.spotify_stage(),
         };
         self.dialog = Some(Dialog::open(kind, &ctx));
     }
@@ -605,7 +608,7 @@ impl App {
             .filter(|line| !line.is_empty() && !line.chars().any(char::is_control))
             .map(Location::parse)
             .filter(|location| match location {
-                Location::Url(_) => true,
+                Location::Url(_) | Location::Spotify(_) => true,
                 Location::File(path) => path.exists(),
             })
             .collect();
@@ -1160,6 +1163,11 @@ impl App {
                     self.follow_cursor = true;
                 }
             }
+            Action::SpotifySignIn(_)
+            | Action::SpotifyCancel
+            | Action::SpotifyRetry
+            | Action::SpotifyImport { .. }
+            | Action::SpotifySignOut => {}
             Action::SavePlaylistFile(path) => {
                 self.remember_dir(&path);
                 let result = self.player.save_playlist_file(&path);

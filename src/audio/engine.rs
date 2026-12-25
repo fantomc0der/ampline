@@ -400,6 +400,8 @@ impl Worker {
                     Err(error) => self.fail(id, format!("could not start a thread for the stream: {error}")),
                 }
             }
+            // The player sends these to a Spotify device and never here.
+            Location::Spotify(_) => self.fail(id, "Spotify tracks play on a Spotify device".to_string()),
         }
     }
 

@@ -34,6 +34,8 @@ pub enum DialogKind {
     Menu(MenuKind),
     /// The key reference.
     Help,
+    /// The playlists of the user's Spotify account, with the sign-in before them.
+    SpotifyPlaylists,
 }
 
 /// The pop-up menus.
@@ -154,6 +156,17 @@ pub enum Action {
     AddLocations { locations: Vec<Location>, replace: bool },
     LoadPlaylistFile(PathBuf),
     SavePlaylistFile(PathBuf),
+
+    // Spotify
+    /// Sign in to Spotify with this client id.
+    SpotifySignIn(String),
+    /// Give up the sign-in, the listing or the loading in progress.
+    SpotifyCancel,
+    /// Ask again where the user stands, after a failure.
+    SpotifyRetry,
+    /// Replace the playlist with the tracks of this Spotify playlist.
+    SpotifyImport { id: String, name: String },
+    SpotifySignOut,
 
     // Equalizer
     ToggleEq,

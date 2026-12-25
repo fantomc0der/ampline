@@ -31,22 +31,44 @@ pub type TrackId = u64;
 pub enum Location {
     File(PathBuf),
     Url(String),
+    /// A track on Spotify, as its `spotify:track:` address. It is not decoded here:
+    /// a Spotify device plays it and the player controls that device.
+    Spotify(String),
 }
+
+/// What begins the address of a Spotify track.
+const SPOTIFY_TRACK: &str = "spotify:track:";
 
 impl Location {
     /// Classifies user input: anything starting with `http://` or `https://`
-    /// (in any case) is a URL, everything else a file path.
+    /// (in any case) is a URL, the address of a Spotify track is that track, and
+    /// everything else a file path.
     pub fn parse(input: &str) -> Location {
         let lower = input.trim_start().to_ascii_lowercase();
         if lower.starts_with("http://") || lower.starts_with("https://") {
             Location::Url(input.trim().to_string())
+        } else if let Some(track) = Location::spotify(input) {
+            track
         } else {
             Location::File(PathBuf::from(input))
         }
     }
 
+    /// The Spotify track this text is the address of: `spotify:track:` and the 22
+    /// letters and digits of its id, with nothing else around it but spaces.
+    pub fn spotify(input: &str) -> Option<Location> {
+        let text = input.trim();
+        let id = text.strip_prefix(SPOTIFY_TRACK)?;
+        let valid = id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric());
+        valid.then(|| Location::Spotify(text.to_string()))
+    }
+
     pub fn is_url(&self) -> bool {
         matches!(self, Location::Url(_))
+    }
+
+    pub fn is_spotify(&self) -> bool {
+        matches!(self, Location::Spotify(_))
     }
 }
 
@@ -54,7 +76,7 @@ impl fmt::Display for Location {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Location::File(path) => write!(f, "{}", path.display()),
-            Location::Url(url) => f.write_str(url),
+            Location::Url(url) | Location::Spotify(url) => f.write_str(url),
         }
     }
 }
@@ -254,6 +276,28 @@ mod tests {
         assert_eq!(Location::parse("C:\\music\\a.mp3"), Location::File(PathBuf::from("C:\\music\\a.mp3")));
         assert_eq!(Location::parse("httpfile.mp3"), Location::File(PathBuf::from("httpfile.mp3")));
         assert_eq!(Location::parse(""), Location::File(PathBuf::new()));
+    }
+
+    #[test]
+    fn only_the_address_of_a_spotify_track_is_one() {
+        let uri = "spotify:track:4iV5W9uYEdYUVa79Axb7Rh";
+        assert_eq!(Location::parse(uri), Location::Spotify(uri.into()));
+        assert_eq!(Location::parse(&format!("  {uri}\t")), Location::Spotify(uri.into()));
+        assert_eq!(Location::parse(uri).to_string(), uri);
+        assert!(Location::parse(uri).is_spotify() && !Location::parse(uri).is_url());
+        for other in [
+            "spotify:track:4iV5W9uYEdYUVa79Axb7R",
+            "spotify:track:4iV5W9uYEdYUVa79Axb7Rh0",
+            "spotify:track:4iV5W9uYEdYUVa79Axb7R/",
+            "spotify:track:4iV5W9uYEdYUVa79Axb7R\u{e9}",
+            "spotify:album:4iV5W9uYEdYUVa79Axb7Rh",
+            "spotify:playlist:4iV5W9uYEdYUVa79Axb7Rh",
+            "SPOTIFY:TRACK:4iV5W9uYEdYUVa79Axb7Rh",
+            "spotify:track:",
+            "x spotify:track:4iV5W9uYEdYUVa79Axb7Rh",
+        ] {
+            assert_eq!(Location::parse(other), Location::File(PathBuf::from(other)), "{other}");
+        }
     }
 
     #[test]

@@ -16,6 +16,7 @@ use crate::eq_presets;
 use crate::playlist::files::{self, PlaylistItem};
 use crate::playlist::model::{Advance, Entry, EntryId, Playlist};
 use crate::playlist::{scan, tags};
+use crate::spotify::Stage;
 
 /// Whether audio is playing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -79,6 +80,8 @@ pub struct Player {
     engine_lost: bool,
     tag_requests: Option<Sender<(EntryId, PathBuf)>>,
     tag_results: Receiver<(EntryId, Option<String>, Option<Duration>)>,
+    /// Where the user stands with Spotify, for the playlists dialog.
+    spotify_stage: Stage,
 }
 
 impl Player {
@@ -112,11 +115,17 @@ impl Player {
             engine_lost: false,
             tag_requests,
             tag_results,
+            spotify_stage: Stage::Idle,
         };
         player.engine.set_eq(&eq);
         player.apply_volume(1.0);
         player.engine.shared().set_balance(player.config.balance as f32 / 100.0);
         player
+    }
+
+    /// Where the user stands with Spotify.
+    pub fn spotify_stage(&self) -> &Stage {
+        &self.spotify_stage
     }
 
     pub fn engine(&self) -> &Engine {
@@ -559,7 +568,7 @@ impl Player {
     fn auto_key(location: &Location) -> String {
         match location {
             Location::File(path) => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            Location::Url(url) => url.clone(),
+            Location::Url(url) | Location::Spotify(url) => url.clone(),
         }
     }
 
@@ -623,7 +632,7 @@ impl Player {
         let mut entries = Vec::new();
         for location in locations {
             match location {
-                Location::Url(_) => entries.push(self.entry_for(location, None, None)),
+                Location::Url(_) | Location::Spotify(_) => entries.push(self.entry_for(location, None, None)),
                 Location::File(path) => {
                     if path.is_dir() {
                         for file in scan::scan_dir(&path, true) {
@@ -713,7 +722,7 @@ impl Player {
     pub fn remove_missing(&mut self) -> usize {
         let removed = self.playlist.remove_where(|e| match &e.location {
             Location::File(path) => !path.exists(),
-            Location::Url(_) => false,
+            Location::Url(_) | Location::Spotify(_) => false,
         });
         self.playlist_changed();
         removed
