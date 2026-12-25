@@ -323,6 +323,56 @@ pub trait Api: Send {
     fn playing(&mut self) -> Result<Option<Playing>, ApiError>;
 }
 
+/// What the tests of the player and of the interface use in place of Spotify.
+#[cfg(test)]
+pub mod testing {
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    /// A backend that records what it is asked and reports what a test says.
+    #[derive(Clone, Default)]
+    pub struct Scripted(Arc<Mutex<Script>>);
+
+    #[derive(Default)]
+    struct Script {
+        requests: Vec<Request>,
+        updates: VecDeque<Update>,
+        position: Duration,
+    }
+
+    impl Scripted {
+        /// What was asked since the last call.
+        pub fn requests(&self) -> Vec<Request> {
+            std::mem::take(&mut self.0.lock().unwrap().requests)
+        }
+
+        pub fn report(&self, update: Update) {
+            self.0.lock().unwrap().updates.push_back(update);
+        }
+
+        /// Sets where the device is in the track, in seconds.
+        pub fn at(&self, secs: u64) {
+            self.0.lock().unwrap().position = Duration::from_secs(secs);
+        }
+    }
+
+    impl Backend for Scripted {
+        fn send(&mut self, request: Request) {
+            self.0.lock().unwrap().requests.push(request);
+        }
+
+        fn try_recv(&mut self) -> Option<Update> {
+            self.0.lock().unwrap().updates.pop_front()
+        }
+
+        fn position(&self) -> Duration {
+            self.0.lock().unwrap().position
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -112,10 +112,18 @@ impl Clock {
         self.set(position, None);
     }
 
+    /// Moves to `position`, running on from there if it was running.
+    fn jump(&self, position: Duration, now: Instant) {
+        let mut reading = self.lock();
+        reading.base = position;
+        reading.since = reading.since.map(|_| now);
+    }
+
     fn set_limit(&self, limit: Option<Duration>) {
         self.lock().limit = limit;
     }
 
+    #[cfg(test)]
     fn running(&self) -> bool {
         self.lock().since.is_some()
     }
@@ -632,8 +640,7 @@ impl Remote {
 
     fn seek(&mut self, position: Duration, now: Instant) {
         let Some(track) = &mut self.track else { return };
-        let since = self.clock.running().then_some(now);
-        self.clock.set(position, since);
+        self.clock.jump(position, now);
         match track.phase {
             Phase::Held | Phase::Ended => return,
             Phase::Starting { ref mut since, ref mut from, .. } => {
@@ -1005,9 +1012,18 @@ impl Client {
 
 impl Backend for Client {
     fn send(&mut self, request: Request) {
+        // The position follows at once, and not when the worker gets to the request.
         match &request {
-            Request::Load { id, .. } => self.loaded = Some(*id),
-            Request::Stop | Request::Shutdown => self.loaded = None,
+            Request::Load { id, start, duration, .. } => {
+                self.loaded = Some(*id);
+                self.clock.set_limit(*duration);
+                self.clock.set(*start, None);
+            }
+            Request::Seek(position) => self.clock.jump(*position, Instant::now()),
+            Request::Stop | Request::Shutdown => {
+                self.loaded = None;
+                self.clock.set(Duration::ZERO, None);
+            }
             _ => {}
         }
         if self.worker.is_none() {

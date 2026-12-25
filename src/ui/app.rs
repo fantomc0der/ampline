@@ -31,7 +31,9 @@ use crate::cli::Args;
 use crate::config::{Config, FalloffSpeed, LoadNote, VisMode};
 use crate::core::{EQ_BANDS, EQ_MAX_DB, Frame, Location};
 use crate::player::{PlayState, Player};
+use crate::playlist::model::SortKey;
 use crate::playlist::tags;
+use crate::spotify::{self, Request};
 use crate::vis::{Analyzer, Bar, Falloff};
 
 /// Time between steps of the scrolling title.
@@ -270,6 +272,21 @@ impl App {
         if self.status.as_ref().is_some_and(|(_, until)| now >= *until) {
             self.status = None;
         }
+        if self.player.take_spotify_loaded() {
+            // The playlist asked for has arrived: the dialog has done its work.
+            if self.dialog.as_ref().is_some_and(|dialog| dialog.kind() == DialogKind::SpotifyPlaylists) {
+                self.dialog = None;
+            }
+            self.player.playlist.set_cursor(0);
+            self.scroll = 0;
+            self.follow_cursor = true;
+        }
+        if self.player.take_sign_in_wanted() {
+            self.status = Some(("Sign in to Spotify to play this".to_string(), now + NOTICE_TIME));
+            if self.dialog.is_none() {
+                self.open_dialog(DialogKind::SpotifyPlaylists, now);
+            }
+        }
         if self.status.is_none()
             && let Some(notice) = self.player.take_notice()
         {
@@ -360,7 +377,7 @@ impl App {
             title: &title,
             title_step,
             kbps: info.and_then(|i| i.bitrate_kbps),
-            khz: info.map(|i| (i.sample_rate + 500) / 1000),
+            khz: info.map(|i| (i.sample_rate + 500) / 1000).filter(|khz| *khz > 0),
             channels: info.map(|i| i.channels),
             vis,
             seek: self
@@ -486,6 +503,11 @@ impl App {
                 return;
             }
         }
+        if kind == DialogKind::SpotifyPlaylists {
+            // The first thing in the program to reach for Spotify: until the user
+            // asks for their playlists, no sign-in is read and nothing is sent.
+            self.player.spotify_request(Request::Open);
+        }
         self.dialog_dir = self.start_dir();
         self.drag = None;
         self.seek_target = None;
@@ -545,7 +567,11 @@ impl App {
             }
         }
         push("Length", length.map(|d| widgets::format_time(d.as_secs())));
-        if index == playing
+        if entry.location.is_spotify() {
+            if index == playing {
+                push("Plays on", self.player.spotify_device().map(str::to_string));
+            }
+        } else if index == playing
             && let Some(info) = self.player.info()
         {
             push("Codec", Some(info.codec.clone()));
@@ -1123,6 +1149,9 @@ impl App {
                     self.follow_cursor = true;
                 }
             }
+            Action::Sort(SortKey::FileName | SortKey::Path) if self.player.spotify_list() => {
+                self.say("Spotify tracks have no file names", now);
+            }
             Action::Sort(key) => {
                 self.player.playlist.sort(key);
                 self.player.playlist_changed();
@@ -1145,7 +1174,11 @@ impl App {
                 let before = self.player.playlist.len();
                 let added = self.player.add_locations(locations, replace);
                 if added == 0 {
-                    self.say("Nothing playable was found", now);
+                    // The player may have said why already, as for a Spotify playlist
+                    // that takes no files.
+                    if !self.player.has_notice() {
+                        self.say("Nothing playable was found", now);
+                    }
                 } else {
                     self.say(format!("Added {}", Self::count(added, "entry").replace("entrys", "entries")), now);
                     if !replace {
@@ -1163,11 +1196,11 @@ impl App {
                     self.follow_cursor = true;
                 }
             }
-            Action::SpotifySignIn(_)
-            | Action::SpotifyCancel
-            | Action::SpotifyRetry
-            | Action::SpotifyImport { .. }
-            | Action::SpotifySignOut => {}
+            Action::SpotifySignIn(client_id) => self.player.spotify_request(Request::SignIn { client_id }),
+            Action::SpotifyCancel => self.player.spotify_request(Request::Cancel),
+            Action::SpotifyRetry => self.player.spotify_request(Request::Open),
+            Action::SpotifyImport { id, name } => self.player.spotify_request(Request::Import { id, name }),
+            Action::SpotifySignOut => self.player.spotify_request(Request::SignOut),
             Action::SavePlaylistFile(path) => {
                 self.remember_dir(&path);
                 let result = self.player.save_playlist_file(&path);
@@ -1214,7 +1247,9 @@ impl App {
                 self.preset_name = self.player.matching_preset();
             }
             Action::SaveAutoPreset => {
-                let text = if self.player.save_auto_preset() {
+                let text = if self.player.remote() {
+                    "EQ has no effect on Spotify tracks"
+                } else if self.player.save_auto_preset() {
                     "Saved as this track's preset"
                 } else {
                     "No track is playing"
@@ -1309,6 +1344,7 @@ pub fn start(args: &Args, output: Option<OutputKind>) -> anyhow::Result<App> {
     };
 
     let mut player = Player::new(engine, events, config);
+    player.set_spotify(Box::new(spotify::remote::Client::new(dir.clone())));
     player.restore_session(&dir);
     if !args.items.is_empty() {
         let locations = args
@@ -1381,6 +1417,7 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
     leave_modes(&mut io::stdout());
     ratatui::restore();
     let saved = app.save().context("cannot save the settings");
+    app.player.shutdown();
     result.and(saved)
 }
 
@@ -1549,7 +1586,7 @@ mod tests {
         }
     }
 
-    const ALL_DIALOGS: [DialogKind; 14] = [
+    const ALL_DIALOGS: [DialogKind; 15] = [
         DialogKind::OpenFiles,
         DialogKind::AddFiles,
         DialogKind::AddFolder,
@@ -1564,6 +1601,7 @@ mod tests {
         DialogKind::Menu(MenuKind::Visualizer),
         DialogKind::Menu(MenuKind::Playlist),
         DialogKind::Help,
+        DialogKind::SpotifyPlaylists,
     ];
 
     #[test]
@@ -2289,6 +2327,145 @@ mod tests {
         }
         rig.screen(80, 24);
         assert_eq!(rig.app.player.state(), PlayState::Stopped);
+    }
+
+    fn spotify_track(n: usize) -> spotify::Track {
+        spotify::Track {
+            uri: format!("spotify:track:{n:022}"),
+            title: format!("Artist - Song {n}"),
+            duration: Some(Duration::from_secs(200)),
+        }
+    }
+
+    /// A rig whose player talks to a scripted Spotify.
+    fn spotify_rig(files: usize) -> (Rig, spotify::testing::Scripted) {
+        let mut rig = rig(files);
+        let scripted = spotify::testing::Scripted::default();
+        rig.app.player.set_spotify(Box::new(scripted.clone()));
+        (rig, scripted)
+    }
+
+    #[test]
+    fn a_spotify_playlist_is_loaded_from_the_add_menu() {
+        use spotify::{PlaylistSummary, Stage, Update};
+        let (mut rig, scripted) = spotify_rig(2);
+        rig.screen(80, 24);
+        rig.app.execute(Action::Play, rig.t);
+        rig.run_until_audible();
+        rig.advance(Duration::from_secs(1));
+        assert_eq!(scripted.requests(), [], "nothing reaches for Spotify until its playlists are asked for");
+
+        rig.click_on(Target::PlaylistButton(0));
+        assert_eq!(rig.app.dialog(), Some(DialogKind::Menu(MenuKind::Add)));
+        assert!(rig.text(80, 24).contains("y  Spotify playlist"));
+        rig.press(KeyCode::Char('y'));
+        assert_eq!(rig.app.dialog(), Some(DialogKind::SpotifyPlaylists));
+        assert_eq!(scripted.requests(), [Request::Open]);
+        assert!(rig.text(80, 24).contains("Loading your playlists"));
+
+        // Not signed in: the client id is asked for, and the browser waited for.
+        scripted.report(Update::Stage(Stage::SignedOut { client_id: None, error: None }));
+        assert!(rig.text(80, 24).contains("Client ID"));
+        rig.type_text("3F9A1C0BE27D4458A6C1F09D73E5B812");
+        rig.press(KeyCode::Enter);
+        assert_eq!(scripted.requests(), [Request::SignIn { client_id: "3f9a1c0be27d4458a6c1f09d73e5b812".into() }]);
+        assert_eq!(rig.app.dialog(), Some(DialogKind::SpotifyPlaylists));
+        scripted.report(Update::Stage(Stage::WaitingForBrowser { address: "http://127.0.0.1:8898/".into() }));
+        assert!(rig.text(80, 24).contains("http://127.0.0.1:8898/"));
+        rig.press(KeyCode::Esc);
+        assert_eq!((rig.app.dialog(), scripted.requests()), (None, vec![Request::Cancel]));
+
+        // Signed in: the playlists, and Enter loads the one under the highlight.
+        rig.app.execute(Action::OpenDialog(DialogKind::SpotifyPlaylists), rig.t);
+        let lists = vec![
+            PlaylistSummary { id: "liked".into(), name: "Liked Songs".into(), owner: None, tracks: None },
+            PlaylistSummary { id: "p1".into(), name: "Road trip".into(), owner: Some("Sam".into()), tracks: Some(3) },
+        ];
+        scripted.report(Update::Stage(Stage::Playlists(lists)));
+        let text = rig.text(80, 24);
+        assert!(text.contains("Liked Songs") && text.contains("Road trip") && text.contains("by Sam"), "{text}");
+        rig.press(KeyCode::Down);
+        rig.press(KeyCode::Enter);
+        assert_eq!(scripted.requests(), [Request::Open, Request::Import { id: "p1".into(), name: "Road trip".into() }]);
+        scripted.report(Update::Stage(Stage::LoadingTracks { name: "Road trip".into(), done: 100, total: Some(250) }));
+        assert!(rig.text(80, 24).contains("100 of 250 tracks"));
+        assert_eq!(rig.app.player.playlist.len(), 2, "the old playlist stays until every track has arrived");
+        assert_eq!(rig.app.player.state(), PlayState::Playing);
+
+        scripted.report(Update::Imported { name: "Road trip".into(), tracks: (1..=3).map(spotify_track).collect(), skipped: 1 });
+        let screen = rig.screen(80, 24);
+        assert_eq!(rig.app.dialog(), None, "the dialog closes when the playlist is there");
+        assert_eq!(rig.app.player.state(), PlayState::Stopped);
+        assert_eq!((rig.app.player.playlist.len(), rig.app.player.playlist.cursor()), (3, 0));
+        assert_eq!(rig.app.status(), Some("Loaded 3 Spotify tracks, left out 1"));
+        assert!(screen.iter().any(|row| row.starts_with("└─ 3 Spotify tracks ─")), "{screen:#?}");
+        assert!(screen.iter().any(|row| row.contains("1. Artist - Song 1")), "{screen:#?}");
+        assert_eq!(scripted.requests(), []);
+    }
+
+    #[test]
+    fn a_spotify_track_shows_what_is_known_of_it() {
+        use spotify::Update;
+        let (mut rig, scripted) = spotify_rig(0);
+        scripted.report(Update::Imported { name: "Mix".into(), tracks: (1..=3).map(spotify_track).collect(), skipped: 0 });
+        rig.screen(80, 24);
+        rig.app.execute(Action::Play, rig.t);
+        scripted.report(Update::Started { id: 1, device: "Desk".into(), volume: Some(55) });
+        scripted.at(65);
+        let screen = rig.screen(80, 24);
+        let facts = screen.iter().find(|row| row.contains("kbps")).unwrap();
+        assert!(!facts.chars().any(|c| c.is_ascii_digit()), "no bitrate and no sample rate are known: {facts}");
+        assert_eq!(rig.app.player.time_text(), "1:05", "the time is the device's");
+        assert_eq!(rig.app.player.volume(), 55);
+
+        rig.app.execute(Action::OpenDialog(DialogKind::FileInfo), rig.t);
+        let text = rig.text(80, 24);
+        assert!(text.contains("spotify:track:0000000000000000000001") && text.contains("Plays on") && text.contains("Desk"), "{text}");
+        assert!(!text.contains("Codec") && !text.contains("Seekable"), "{text}");
+        rig.press(KeyCode::Esc);
+
+        // What needs a file says so, and leaves the playlist alone.
+        rig.app.execute(Action::Sort(SortKey::FileName), rig.t);
+        assert_eq!(rig.app.status(), Some("Spotify tracks have no file names"));
+        rig.app.execute(Action::Sort(SortKey::Path), rig.t);
+        rig.app.execute(Action::RemoveMissing, rig.t);
+        assert_eq!(rig.app.player.playlist.len(), 3);
+        assert_eq!(rig.app.player.playlist.get(0).unwrap().title, "Artist - Song 1");
+        rig.app.execute(Action::SaveAutoPreset, rig.t);
+        assert_eq!(rig.app.status(), Some("EQ has no effect on Spotify tracks"));
+
+        // Files do not join a Spotify playlist, whichever way they come.
+        let file = track(rig.music.path(), "x.wav", 1);
+        rig.advance(NOTICE_TIME);
+        rig.app.execute(Action::AddLocations { locations: vec![file], replace: false }, rig.t);
+        rig.app.handle_event(Event::Paste("http://radio.example/a".into()), rig.t);
+        rig.screen(80, 24);
+        assert_eq!(rig.app.status(), Some("Clear the Spotify playlist first"));
+        assert_eq!(rig.app.player.playlist.len(), 3);
+    }
+
+    #[test]
+    fn playing_without_a_sign_in_offers_the_sign_in() {
+        use spotify::Update;
+        let (mut rig, scripted) = spotify_rig(0);
+        scripted.report(Update::Imported { name: "Mix".into(), tracks: (1..=2).map(spotify_track).collect(), skipped: 0 });
+        rig.screen(80, 24);
+        rig.app.execute(Action::Play, rig.t);
+        scripted.requests();
+        scripted.report(Update::SignInNeeded { id: 1 });
+        rig.screen(80, 24);
+        assert_eq!(rig.app.player.state(), PlayState::Stopped);
+        assert_eq!(rig.app.dialog(), Some(DialogKind::SpotifyPlaylists));
+        assert_eq!(rig.app.status(), Some("Sign in to Spotify to play this"));
+        assert_eq!(scripted.requests(), [Request::Stop, Request::Open]);
+
+        // A dialog the user is in is not replaced.
+        rig.press(KeyCode::Esc);
+        rig.app.execute(Action::Play, rig.t);
+        rig.app.execute(Action::OpenDialog(DialogKind::Help), rig.t);
+        scripted.report(Update::SignInNeeded { id: 2 });
+        rig.screen(80, 24);
+        assert_eq!(rig.app.dialog(), Some(DialogKind::Help));
     }
 
     #[test]
