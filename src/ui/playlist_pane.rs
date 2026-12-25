@@ -105,7 +105,10 @@ pub fn render(buf: &mut Buffer, area: Rect, view: &PlaylistView, theme: &Theme, 
         hits.push(mark, Target::Close(Pane::Playlist));
     }
     let len = view.playlist.len();
-    let count = format!(" {len} {} ", if len == 1 { "track" } else { "tracks" });
+    // A playlist from Spotify says so: its tracks play on a Spotify device.
+    let spotify = view.playlist.entries().first().is_some_and(|entry| entry.location.is_spotify());
+    let kind = if spotify { "Spotify " } else { "" };
+    let count = format!(" {len} {kind}{} ", if len == 1 { "track" } else { "tracks" });
     if area.width as usize >= count.len() + 6 {
         widgets::put(buf, area, area.x + 2, area.bottom() - 1, &count, theme.border(view.focused));
     }

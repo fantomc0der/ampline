@@ -27,6 +27,7 @@ Three things follow from the rule that the code does not show:
 | Change decoding, seeking, resampling or the sound output | `docs/research/stack.md`, "Architecture" and "Pitfalls". It was written as advice before the code, so it tells you why; the code tells you what was built. |
 | Write a test for the audio or the interface | `docs/research/stack.md`, "Testing without a sound device" |
 | Choose a word the user will read | `PRODUCT.md`, "Capabilities and Constraints", has the words to use. The README sets the tone. |
+| Change anything about Spotify playlists | `src/spotify/mod.rs` for how the parts talk, the README under "Spotify playlists" for what the user is promised, and `PRODUCT.md` for why the feature exists and the condition it is held to |
 
 ## Traps
 
@@ -39,6 +40,8 @@ Three things follow from the rule that the code does not show:
 - **The mouse is never the only way to do something**, and Shift with the mouse still less. Some terminals keep Shift+drag for themselves, and Windows is reported to drop Shift from mouse events. Whatever can be clicked records its area in the `HitMap` (`src/ui/hit.rs`) while it is drawn.
 - **Interface tests compare rows of text at fixed positions.** Moving anything by a row breaks tests in the pane's own file, in `layout.rs` and in `app.rs`. That is expected. Correct each one by hand against a picture, and do not loosen it.
 - **Tests never open the sound device or the user's settings.** They use the silent output and temporary folders. A test that needs a real device is marked `#[ignore]`.
+- **Tests never reach Spotify, and nothing reaches it before the user asks.** The player and the interface are tested with the scripted backend in `spotify::testing`, the remote control with a scripted `Api`, and the Web API client against a server on the loopback address. The worker thread starts with the first request that needs Spotify (`src/spotify/remote.rs`, `Client::send`); keep it that way.
+- **Spotify tracks are not decoded here.** A Spotify device plays them and Ampline controls it, so the engine, the equalizer and the visualizer never see them. The player routes by the kind of the current entry (`Player::remote`), and one playlist never holds both kinds (`Player::one_kind`). The comment at the top of `src/spotify/remote.rs` has the rules for trusting what Spotify reports.
 - **`examples/shot/capture.ps1` opens a window on the user's desktop** for a few seconds. Say so before you run it. `cargo run --example shot` needs no window and is the normal way to look.
 
 ## Keys

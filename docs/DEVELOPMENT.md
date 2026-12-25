@@ -28,7 +28,7 @@ A full run takes about half a minute, most of it waiting for the visualizer to s
 `examples/shot/scenes.rs` holds the scenes. There are two kinds.
 
 - An app scene starts the whole program with a playlist of generated tracks and the silent output, presses the keys it lists, lets it run for a moment and takes the picture. `playing-80x24`, `presets-over-eq` and `menu-main` are app scenes. Use one to check a state that keys can reach: a dialog over the panes, a focused pane, a terminal size.
-- A sheet draws panes straight into a buffer, several states to a picture. `sheet-seek` shows the main pane with the seek thumb in six places and every digit in the time, `sheet-digits` every digit at both widths, `sheet-eq` the equalizer thumbs at every height, `sheet-main-short` and `sheet-main-tall` the main pane at six widths. Use one for states that take long to reach in the running program, and to see every case of something at once.
+- A sheet draws panes straight into a buffer, several states to a picture. `sheet-seek` shows the main pane with the seek thumb in six places and every digit in the time, `sheet-digits` every digit at both widths, `sheet-eq` the equalizer thumbs at every height, `sheet-main-short` and `sheet-main-tall` the main pane at six widths. Use one for states that take long to reach in the running program, and to see every case of something at once. The `spotify-` sheets draw the playlists dialog at each stage and a Spotify track playing, from made-up data: no scene signs in to Spotify or sends it anything.
 
 Adding a scene is one line in `all()`: a name, a size and the keys. Add one whenever you fix something that only shows in a state no scene covers.
 

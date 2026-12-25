@@ -32,6 +32,11 @@ Ampline follows the behavior of the classic desktop players of the late 1990s (s
 | Preset list with the original gain values | The familiar preset names with gain values designed for this program | The original preset data was not copied. `.eqf` files import and export. |
 | Crossfade (an output plugin feature) | Not available; track changes are gapless | Left out to keep the engine simple. |
 | Volume slider with 64 steps | Percent, changed 2 at a time by default (`volume_step`), with a squared curve so the lower half is usable | A finer and more even feel. |
+| The player makes the sound itself | Spotify tracks play in a Spotify app or speaker, and Ampline controls it | Spotify offers other programs control of playback, not the audio. |
+| Equalizer, balance and visualizer act on what plays | They do nothing for Spotify tracks; the bitrate and sample rate stay empty | The audio never passes through Ampline. |
+| Gapless track changes | About a second between Spotify tracks | Each track is started over the network when the one before has ended. |
+| Stop with fade-out | Stops a Spotify track at once | A fade would be a volume request to Spotify for every step. |
+| The volume slider is the player's own | For Spotify tracks the slider shows and sets the device's volume | The device makes the sound. |
 
 ## Playlist
 
@@ -46,6 +51,9 @@ Ampline follows the behavior of the classic desktop players of the late 1990s (s
 | File info editor (ID3 tag editing) | File info shows tags and technical facts, read-only | Tag writing is out of scope. |
 | Bookmarks, play history | Not available | |
 | Media library, video window, minibrowser | Not available | Outside the core of a music player. |
+| No online music service | `Spotify playlist` in the Add menu loads a playlist of the user's Spotify account in place of the current one. Changes to it stay in Ampline | Asked for by the project owner. It is one row in an existing menu and one dialog, and no pane changed. |
+| A playlist takes anything that plays | Spotify tracks and other entries never share a playlist: adding files to a Spotify playlist is refused, and a playlist file with both kinds loads as the kind of its first entry | The two play in different places, with different controls in effect. |
+| Sort by file name and by path work on every entry | On a Spotify playlist they do nothing and say so | A Spotify track has neither. |
 
 ## Keys
 
@@ -82,6 +90,7 @@ These are easy to get "modern" by accident, so they are stated here:
 
 - A network stream that stalls can hold up the audio thread for up to its read timeout. Stop, play and seek still silence the audio at once, but the next command takes effect only after the timeout.
 - Streams must be plain `http` or `https` with MP3, AAC-LC or Ogg Vorbis audio. Servers that answer with chunked transfer encoding are refused. The old `ICY 200 OK` status line is accepted over plain http only.
-- The settings and the playlist are saved on quit. If the terminal is closed without quitting, changes made in that session are lost.
+- Spotify playlists need a network connection, a Spotify Premium account, an open Spotify app and an app registration of the user's own. What the device does is learned by asking Spotify every 15 seconds while it plays and every minute while it is paused, so a pause or resume made in the Spotify app shows late. If Ampline is killed, or the computer loses power, the Spotify app keeps playing.
+- The settings and the playlist are saved on quit and when the terminal window is closed. If Ampline is killed, changes made in that session are lost.
 - There is no automated test for Opus decoding, because no Opus encoder is available to generate a test file. The feature builds and links.
 - Damaged files that the decoder reports as errors are skipped. If a decoder crashes outright on a damaged file, the program saves the session and exits with an error message.

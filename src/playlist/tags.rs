@@ -113,6 +113,7 @@ pub fn fallback_title(location: &Location) -> String {
             .file_stem()
             .map_or_else(|| path.to_string_lossy().into_owned(), |stem| stem.to_string_lossy().into_owned()),
         Location::Url(url) => url_name(url).to_string(),
+        Location::Spotify(uri) => uri.clone(),
     };
     let title = cap_text(clean_text(&name.replace("%20", " ").replace('_', " ")));
     if title.is_empty() { cap_text(clean_text(&location.to_string())) } else { title }

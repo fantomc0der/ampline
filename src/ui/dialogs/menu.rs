@@ -58,6 +58,7 @@ fn add_rows() -> Vec<Row> {
         command('f', "Files", open(DialogKind::AddFiles)),
         command('d', "Folder", open(DialogKind::AddFolder)),
         command('u', "Address", open(DialogKind::AddUrl)),
+        command('y', "Spotify playlist", open(DialogKind::SpotifyPlaylists)),
     ]
 }
 
@@ -366,7 +367,7 @@ mod tests {
         let parts: Vec<Row> = groups.into_iter().flat_map(|kind| rows(kind, &s.ctx())).collect();
         let commands: Vec<Row> = whole.into_iter().filter(|r| matches!(r, Row::Command { .. })).collect();
         assert_eq!(commands, parts);
-        assert_eq!(commands.len(), 19);
+        assert_eq!(commands.len(), 20);
     }
 
     #[test]
@@ -399,7 +400,7 @@ mod tests {
         press(&mut d, &s, KeyCode::End);
         let (lines, hits) = draw(&mut d, &s, 30, 5);
         assert!(lines.join("\n").contains("s  Save"));
-        assert!(has_row(&hits, 23));
+        assert!(has_row(&hits, 24));
         press(&mut d, &s, KeyCode::Home);
         press(&mut d, &s, KeyCode::Up);
         assert!(draw(&mut d, &s, 30, 5).0.join("\n").contains("Add"));

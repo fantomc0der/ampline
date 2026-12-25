@@ -14,6 +14,7 @@ mod menu;
 mod presets;
 mod prompt;
 mod save;
+mod spotify;
 mod text;
 
 use std::path::Path;
@@ -29,6 +30,7 @@ use super::theme::Theme;
 use crate::config::Config;
 use crate::core::Preset;
 use crate::playlist::model::Playlist;
+use crate::spotify::Stage;
 
 /// Read-only application state a dialog may need.
 pub struct DialogContext<'a> {
@@ -46,6 +48,8 @@ pub struct DialogContext<'a> {
     pub info: &'a [(String, String)],
     /// Length of the current track, for the jump-to-time prompt. None when unknown.
     pub duration: Option<Duration>,
+    /// Where the user stands with Spotify, which the playlists dialog draws.
+    pub spotify: &'a Stage,
 }
 
 /// What the application should do after an event.
@@ -98,6 +102,7 @@ impl Dialog {
             DialogKind::FileInfo => Box::new(info::FileInfo::new()),
             DialogKind::Menu(kind) => Box::new(menu::Menu::new(kind, ctx)),
             DialogKind::Help => Box::new(help::Help::new()),
+            DialogKind::SpotifyPlaylists => Box::new(spotify::SpotifyPlaylists::new()),
         };
         Dialog { kind, view }
     }
@@ -168,6 +173,7 @@ mod testing {
         pub help: Vec<HelpRow>,
         pub info: Vec<(String, String)>,
         pub duration: Option<Duration>,
+        pub spotify: Stage,
     }
 
     impl State {
@@ -181,6 +187,7 @@ mod testing {
                 help: Vec::new(),
                 info: Vec::new(),
                 duration: None,
+                spotify: Stage::Idle,
             }
         }
 
@@ -202,6 +209,7 @@ mod testing {
                 help: &self.help,
                 info: &self.info,
                 duration: self.duration,
+                spotify: &self.spotify,
             }
         }
     }
@@ -251,7 +259,7 @@ mod tests {
     use crate::ui::hit::Target;
     use crate::ui::theme;
 
-    const KINDS: [DialogKind; 14] = [
+    const KINDS: [DialogKind; 15] = [
         DialogKind::OpenFiles,
         DialogKind::AddFiles,
         DialogKind::AddFolder,
@@ -266,6 +274,7 @@ mod tests {
         DialogKind::Menu(MenuKind::Visualizer),
         DialogKind::Menu(MenuKind::Playlist),
         DialogKind::Help,
+        DialogKind::SpotifyPlaylists,
     ];
 
     fn state(dir: &Path) -> State {
@@ -279,6 +288,7 @@ mod tests {
         s.help = vec![HelpRow { section: "Playback", keys: "Z".into(), description: "Previous" }];
         s.info = vec![("Title".into(), "one".into())];
         s.duration = Some(Duration::from_secs(100));
+        s.spotify = Stage::Playlists(Vec::new());
         s
     }
 

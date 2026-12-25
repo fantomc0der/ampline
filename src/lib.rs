@@ -7,5 +7,6 @@ pub mod core;
 pub mod eq_presets;
 pub mod player;
 pub mod playlist;
+pub mod spotify;
 pub mod ui;
 pub mod vis;

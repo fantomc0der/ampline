@@ -3,12 +3,20 @@
 //! the program takes long to reach: the seek bar near the end of a track, every digit
 //! of the time, an equalizer knob at every height.
 
-use ampline::config::VisStyle;
-use ampline::core::{EQ_BANDS, EqSettings};
+use std::path::Path;
+use std::time::Duration;
+
+use ampline::config::{Config, VisStyle};
+use ampline::core::{EQ_BANDS, EqSettings, Location};
+use ampline::playlist::model::{Entry, Playlist};
+use ampline::spotify::{PlaylistSummary, Stage};
+use ampline::ui::action::DialogKind;
+use ampline::ui::dialogs::{Dialog, DialogContext};
 use ampline::ui::eq_pane::{self, EqView};
 use ampline::ui::hit::HitMap;
 use ampline::ui::layout::{EQ_HEIGHT, MAIN_HEIGHT, MAIN_TALL};
 use ampline::ui::main_pane::{self, MainView, Status, VisData};
+use ampline::ui::playlist_pane::{self, PlaylistView};
 use ampline::ui::theme::Theme;
 use ampline::ui::widgets;
 use ampline::vis::Bar;
@@ -115,6 +123,28 @@ pub fn all() -> Vec<Scene> {
         sheet("sheet-main-tall", (110, 6 * MAIN_TALL), |buf, theme| main_sizes(buf, theme, MAIN_TALL)),
         sheet("sheet-main-short", (110, 6 * MAIN_HEIGHT), |buf, theme| main_sizes(buf, theme, MAIN_HEIGHT)),
         sheet("sheet-eq", (110, 4 * EQ_HEIGHT), eq_sheet),
+        sheet("spotify-setup", (80, 24), |buf, theme| spotify(buf, theme, signed_out(None, None))),
+        sheet("spotify-setup-44x12", (44, 12), |buf, theme| spotify(buf, theme, signed_out(None, None))),
+        sheet("spotify-signin", (80, 24), |buf, theme| {
+            let id = Some("3f9a1c0be27d4458a6c1f09d73e5b812");
+            spotify(buf, theme, signed_out(id, Some("Spotify did not accept the sign-in")));
+        }),
+        sheet("spotify-waiting", (80, 24), |buf, theme| {
+            spotify(buf, theme, Stage::WaitingForBrowser { address: "http://127.0.0.1:8898/".into() });
+        }),
+        sheet("spotify-list", (80, 24), |buf, theme| spotify(buf, theme, playlists())),
+        sheet("spotify-list-44x12", (44, 12), |buf, theme| spotify(buf, theme, playlists())),
+        sheet("spotify-loading", (80, 24), |buf, theme| {
+            spotify(buf, theme, Stage::LoadingTracks { name: "Night Drive".into(), done: 200, total: Some(431) });
+        }),
+        sheet("spotify-error", (80, 24), |buf, theme| {
+            let message = "Spotify: the account may not use this app. Add it under User Management on the dashboard, \
+                           then try again.";
+            spotify(buf, theme, Stage::Failed(message.into()));
+        }),
+        Scene { theme: "mono", ..sheet("spotify-list-mono", (80, 24), |buf, theme| spotify(buf, theme, playlists())) },
+        sheet("spotify-playing", (80, MAIN_HEIGHT + 9), spotify_playing),
+        Scene { theme: "mono", ..sheet("spotify-playing-mono", (80, MAIN_HEIGHT + 9), spotify_playing) },
     ];
 
     // The picture in the README: the Rock preset, repeat on, a few seconds into a track.
@@ -128,6 +158,89 @@ pub fn all() -> Vec<Scene> {
         all.push(Scene { theme, ..sheet(&format!("sheet-seek-{theme}"), (80, 6 * MAIN_TALL), seek_sheet) });
     }
     all
+}
+
+fn signed_out(client_id: Option<&str>, error: Option<&str>) -> Stage {
+    Stage::SignedOut { client_id: client_id.map(str::to_string), error: error.map(str::to_string) }
+}
+
+fn playlists() -> Stage {
+    let lists = [
+        ("Liked Songs", None, 1284),
+        ("Night Drive", None, 62),
+        ("Morning Coffee", Some("Harbor Radio"), 48),
+        ("Deep Focus for Long Afternoons at the Desk, Rain and Quiet Piano Edition, Volume Two", None, 310),
+        ("Road Trip", None, 97),
+        ("Basement Tapes", Some("Ostinato Club"), 23),
+        ("Sunday Records", None, 150),
+        ("Workout", Some("Paper Lanterns"), 41),
+    ];
+    let summary = |(i, (name, owner, tracks)): (usize, (&str, Option<&str>, usize))| PlaylistSummary {
+        id: i.to_string(),
+        name: name.to_string(),
+        owner: owner.map(str::to_string),
+        tracks: Some(tracks),
+    };
+    Stage::Playlists(lists.into_iter().enumerate().map(summary).collect())
+}
+
+/// The Spotify playlists dialog at one stage of the way to a playlist.
+fn spotify(buf: &mut Buffer, theme: &Theme, stage: Stage) {
+    let playlist = Playlist::with_seed(1);
+    let config = Config::default();
+    let ctx = DialogContext {
+        playlist: &playlist,
+        config: &config,
+        user_presets: &[],
+        anchor: None,
+        start_dir: Path::new("."),
+        help: &[],
+        info: &[],
+        duration: None,
+        spotify: &stage,
+    };
+    let full = buf.area;
+    Dialog::open(DialogKind::SpotifyPlaylists, &ctx).render(buf, full, theme, &mut HitMap::default(), &ctx);
+}
+
+/// A Spotify track playing: the main pane knows its time and its title and nothing of
+/// its sound, and the playlist says where its tracks come from.
+fn spotify_playing(buf: &mut Buffer, theme: &Theme) {
+    let quiet = vec![Bar { level: 0.0, peak: 0.0 }; main_pane::SPECTRUM_BARS];
+    let view = MainView {
+        title: "2. Paper Lanterns - Low Tide (3:36)",
+        kbps: None,
+        khz: None,
+        channels: Some(0),
+        vis: VisData::Spectrum { bars: &quiet, peaks: true, style: VisStyle::Normal },
+        repeat: false,
+        equalizer_shown: false,
+        ..main_view("1:12", Some(0.33), &quiet)
+    };
+    let full = buf.area;
+    let mut hits = HitMap::default();
+    main_pane::render(buf, Rect { height: MAIN_HEIGHT, ..full }, &view, theme, &mut hits);
+
+    let titles = [
+        ("Harbor Radio - Night Ferry", 251),
+        ("Paper Lanterns - Low Tide", 216),
+        ("Ostinato Club - Second Floor", 187),
+        ("Vector Bloom - Signal From Nowhere", 164),
+        ("Harbor Radio - Slow Lights", 302),
+        ("Glasshouse Choir - Morning After Rain", 229),
+        ("Ostinato Club - Stairwell", 198),
+    ];
+    let mut playlist = Playlist::with_seed(1);
+    let entries = titles.iter().enumerate().map(|(i, (title, secs))| {
+        let uri = format!("spotify:track:{:022}", i + 1);
+        Entry::new(Location::Spotify(uri), title.to_string(), Some(Duration::from_secs(*secs)))
+    });
+    playlist.add(entries.collect());
+    playlist.set_current(Some(1));
+    playlist.set_cursor(1);
+    let list = PlaylistView { playlist: &playlist, scroll: 0, focused: false };
+    let below = Rect { y: full.y + MAIN_HEIGHT, height: full.height - MAIN_HEIGHT, ..full };
+    playlist_pane::render(buf, below, &list, theme, &mut hits);
 }
 
 /// A spectrum that looks like music: strong lows falling away to the highs.

@@ -278,6 +278,9 @@ fn classify(entry: &str, base_dir: &Path) -> Option<Location> {
     if let Some(rest) = strip_prefix_ignore_case(entry, "file://") {
         return file_url_path(rest).map(Location::File);
     }
+    if let Some(track) = Location::spotify(entry) {
+        return Some(track);
+    }
     let rooted = entry.starts_with(['/', '\\']);
     let drive = matches!(entry.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic());
     if rooted || drive || Path::new(entry).is_absolute() {
@@ -358,6 +361,23 @@ mod tests {
         assert_eq!(format("a.Pls"), Some(PlaylistFormat::Pls));
         assert_eq!(format("a.txt"), None);
         assert_eq!(format("pls"), None);
+    }
+
+    #[test]
+    fn spotify_tracks_round_trip_through_both_formats() {
+        let uri = "spotify:track:4iV5W9uYEdYUVa79Axb7Rh";
+        let items = [
+            item(Location::Spotify(uri.into()), Some("Artist - Song"), Some(215)),
+            item(Location::Spotify("spotify:track:1301WleyT98MSxVHPZCA6M".into()), None, None),
+        ];
+        for format in [PlaylistFormat::M3u, PlaylistFormat::Pls] {
+            let text = serialize(&items, format);
+            assert!(text.contains(&format!("{uri}\n")), "{text}");
+            assert_eq!(parse(text.as_bytes(), format, Path::new("base")), items, "{format:?}");
+        }
+        // Anything that is not exactly a track address stays a path, as before.
+        assert_eq!(m3u(b"spotify:album:4iV5W9uYEdYUVa79Axb7Rh"), [item(base("spotify:album:4iV5W9uYEdYUVa79Axb7Rh"), None, None)]);
+        assert_eq!(m3u(b"spotify:track:short"), [item(base("spotify:track:short"), None, None)]);
     }
 
     #[test]

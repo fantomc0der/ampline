@@ -16,6 +16,7 @@ use crate::eq_presets;
 use crate::playlist::files::{self, PlaylistItem};
 use crate::playlist::model::{Advance, Entry, EntryId, Playlist};
 use crate::playlist::{scan, tags};
+use crate::spotify::{Backend, Request, Stage, Track, Unavailable, Update};
 
 /// Whether audio is playing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -35,6 +36,8 @@ struct Now {
     info: Option<TrackInfo>,
     /// Title announced by a stream.
     stream_title: Option<String>,
+    /// A Spotify track, which a Spotify device plays and not the engine.
+    remote: bool,
 }
 
 /// The track the engine was told to continue with.
@@ -46,6 +49,9 @@ struct Planned {
 
 /// Balance values this close to the middle snap to it.
 const BALANCE_SNAP: f32 = 0.1;
+/// Spotify tracks in a row that may fail before playback stops. A device that
+/// takes nothing would otherwise be handed the whole playlist.
+const SPOTIFY_FAILURES: usize = 3;
 /// What the title line shows when there is no track.
 pub const IDLE_TITLE: &str = concat!("ampline ", env!("CARGO_PKG_VERSION"));
 
@@ -79,6 +85,19 @@ pub struct Player {
     engine_lost: bool,
     tag_requests: Option<Sender<(EntryId, PathBuf)>>,
     tag_results: Receiver<(EntryId, Option<String>, Option<Duration>)>,
+    /// Plays the Spotify tracks, on a device of the user's account.
+    spotify: Box<dyn Backend>,
+    /// Where the user stands with Spotify, for the playlists dialog.
+    spotify_stage: Stage,
+    /// The Spotify device the current track plays on, once it has taken the track.
+    device: Option<String>,
+    /// That device's volume, which the slider shows and sets while a Spotify track
+    /// is current. The volume of local playback is left as it was.
+    device_volume: Option<u8>,
+    /// A playlist arrived from Spotify since the application last asked.
+    spotify_loaded: bool,
+    /// Playing needs a sign-in to Spotify, which the application should offer.
+    sign_in_wanted: bool,
 }
 
 impl Player {
@@ -112,11 +131,67 @@ impl Player {
             engine_lost: false,
             tag_requests,
             tag_results,
+            spotify: Box::new(Unavailable::default()),
+            spotify_stage: Stage::Idle,
+            device: None,
+            device_volume: None,
+            spotify_loaded: false,
+            sign_in_wanted: false,
         };
         player.engine.set_eq(&eq);
         player.apply_volume(1.0);
         player.engine.shared().set_balance(player.config.balance as f32 / 100.0);
         player
+    }
+
+    /// Gives the player what plays Spotify tracks. Without it they do not play.
+    pub fn set_spotify(&mut self, backend: Box<dyn Backend>) {
+        self.spotify = backend;
+    }
+
+    /// Where the user stands with Spotify.
+    pub fn spotify_stage(&self) -> &Stage {
+        &self.spotify_stage
+    }
+
+    /// Asks something of Spotify on behalf of the playlists dialog.
+    pub fn spotify_request(&mut self, request: Request) {
+        if request == Request::Open && matches!(self.spotify_stage, Stage::Failed(_)) {
+            self.spotify_stage = Stage::Idle;
+        }
+        self.spotify.send(request);
+    }
+
+    /// True once after a playlist arrived from Spotify.
+    pub fn take_spotify_loaded(&mut self) -> bool {
+        std::mem::take(&mut self.spotify_loaded)
+    }
+
+    /// True once after playing turned out to need a sign-in to Spotify.
+    pub fn take_sign_in_wanted(&mut self) -> bool {
+        std::mem::take(&mut self.sign_in_wanted)
+    }
+
+    /// Whether the playlist holds Spotify tracks, which never share one with files
+    /// and streams.
+    pub fn spotify_list(&self) -> bool {
+        self.playlist.entries().first().is_some_and(|entry| entry.location.is_spotify())
+    }
+
+    /// Whether the current track is one a Spotify device plays.
+    pub fn remote(&self) -> bool {
+        self.now.as_ref().is_some_and(|now| now.remote)
+    }
+
+    /// The Spotify device the current track plays on, once it has taken the track.
+    pub fn spotify_device(&self) -> Option<&str> {
+        self.device.as_deref().filter(|_| self.remote())
+    }
+
+    /// Ends what the player started outside the program: a Spotify device that
+    /// plays its track is paused. Call when the program quits.
+    pub fn shutdown(&mut self) {
+        self.spotify.send(Request::Shutdown);
     }
 
     pub fn engine(&self) -> &Engine {
@@ -140,16 +215,23 @@ impl Player {
         self.notices.pop_front()
     }
 
+    /// Whether a message is waiting for the status line.
+    pub fn has_notice(&self) -> bool {
+        !self.notices.is_empty()
+    }
+
     /// Row of the entry being heard, unless it was removed from the playlist.
     pub fn playing_index(&self) -> Option<usize> {
         let now = self.now.as_ref().filter(|_| !self.detached)?;
         self.playlist.index_of(now.entry)
     }
 
-    /// Queues a message for the status line.
+    /// Queues a message for the status line. One that is already waiting last is
+    /// not queued twice.
     pub fn notice(&mut self, text: impl Into<String>) {
-        if self.notices.len() < 32 {
-            self.notices.push_back(text.into());
+        let text = text.into();
+        if self.notices.len() < 32 && self.notices.back() != Some(&text) {
+            self.notices.push_back(text);
         }
     }
 
@@ -166,8 +248,7 @@ impl Player {
     pub fn play(&mut self) -> bool {
         match self.state {
             PlayState::Paused => {
-                self.engine.send(Command::Resume);
-                self.state = PlayState::Playing;
+                self.resume();
                 true
             }
             PlayState::Stopped | PlayState::Playing => {
@@ -189,25 +270,41 @@ impl Player {
         match self.state {
             PlayState::Playing => {
                 self.cancel_fade();
-                self.engine.send(Command::Pause);
+                if self.remote() {
+                    self.spotify.send(Request::Pause);
+                } else {
+                    self.engine.send(Command::Pause);
+                }
                 self.state = PlayState::Paused;
                 true
             }
             PlayState::Paused => {
-                self.engine.send(Command::Resume);
-                self.state = PlayState::Playing;
+                self.resume();
                 true
             }
             PlayState::Stopped => self.play(),
         }
     }
 
+    fn resume(&mut self) {
+        if self.remote() {
+            self.spotify.send(Request::Resume);
+        } else {
+            self.engine.send(Command::Resume);
+        }
+        self.state = PlayState::Playing;
+    }
+
     /// Stop: silences at once and returns to the start of the track, which stays current.
     pub fn stop(&mut self) {
         self.cancel_fade();
+        if self.remote() {
+            self.spotify.send(Request::Stop);
+        }
         self.engine.send(Command::Stop);
         self.state = PlayState::Stopped;
         self.now = None;
+        self.device_volume = None;
         self.planned = None;
         self.stale_plans.clear();
         self.planned_failed = false;
@@ -216,9 +313,12 @@ impl Player {
         self.pending_position = None;
     }
 
-    /// Fades the volume out over the configured time, then stops.
+    /// Fades the volume out over the configured time, then stops. A Spotify track
+    /// stops at once: its volume is the device's, and each step would be a request.
     pub fn stop_with_fade(&mut self) {
-        if self.state == PlayState::Playing && self.fade.is_none() {
+        if self.remote() {
+            self.stop();
+        } else if self.state == PlayState::Playing && self.fade.is_none() {
             self.fade = Some(Instant::now());
         } else if self.state == PlayState::Paused {
             self.stop();
@@ -299,33 +399,59 @@ impl Player {
         }
     }
 
-    /// Hands the current playlist entry to the engine.
+    /// Hands the current playlist entry to the engine, or to Spotify when it is a
+    /// Spotify track.
     fn start_current(&mut self, paused: bool) {
         self.cancel_fade();
         let Some(entry) = self.playlist.current().and_then(|i| self.playlist.get(i)) else {
             self.stop();
             return;
         };
-        let (entry_id, location) = (entry.id, entry.location.clone());
+        let (entry_id, location, length) = (entry.id, entry.location.clone(), entry.duration);
         let start = match self.resume_at.take() {
             Some((id, offset)) if id == entry_id => offset,
             _ => Duration::ZERO,
         };
         let id = self.fresh_id();
-        let epoch = self.engine.send(Command::Load { id, location, start, paused });
-        self.now = Some(Now { id, entry: entry_id, info: None, stream_title: None });
+        let before = self.now.as_ref().map(|now| now.remote);
         self.state = if paused { PlayState::Paused } else { PlayState::Playing };
         self.detached = false;
         self.planned = None;
         self.stale_plans.clear();
         self.planned_failed = false;
+        if let Location::Spotify(uri) = location {
+            if before == Some(false) {
+                self.engine.send(Command::Stop);
+            }
+            self.spotify.send(Request::Load { id, uri, start, paused, duration: length });
+            // Nothing is known of the sound but its length: the device makes it.
+            let info = TrackInfo {
+                sample_rate: 0,
+                channels: 0,
+                bitrate_kbps: None,
+                duration: length,
+                codec: "Spotify".to_string(),
+                seekable: true,
+            };
+            self.now = Some(Now { id, entry: entry_id, info: Some(info), stream_title: None, remote: true });
+            self.pending_position = None;
+            return;
+        }
+        if before == Some(true) {
+            self.spotify.send(Request::Stop);
+            self.device_volume = None;
+        }
+        let epoch = self.engine.send(Command::Load { id, location, start, paused });
+        self.now = Some(Now { id, entry: entry_id, info: None, stream_title: None, remote: false });
         self.pending_position = Some((start, epoch));
         self.plan_next();
     }
 
-    /// Tells the engine which track follows the current one, if that changed.
+    /// Tells the engine which track follows the current one, if that changed. A
+    /// Spotify device is told nothing ahead: its next track is started when this
+    /// one has ended.
     fn plan_next(&mut self) {
-        if self.now.is_none() {
+        if self.now.as_ref().is_none_or(|now| now.remote) {
             return;
         }
         let index = if self.detached { self.playlist.current() } else { self.playlist.peek_next(Advance::Auto) };
@@ -384,6 +510,9 @@ impl Player {
         if self.state == PlayState::Stopped {
             return Duration::ZERO;
         }
+        if self.remote() {
+            return self.spotify.position();
+        }
         match self.pending_position {
             Some((target, epoch)) if !self.engine.shared().acked(epoch) => target,
             _ => self.engine.shared().position(),
@@ -398,6 +527,10 @@ impl Player {
             Some(duration) => target.min(duration),
             None => target,
         };
+        if self.remote() {
+            self.spotify.send(Request::Seek(target));
+            return;
+        }
         let epoch = self.engine.send(Command::Seek(target));
         self.pending_position = Some((target, epoch));
     }
@@ -429,14 +562,21 @@ impl Player {
 
     // ---- Volume and balance ----
 
-    /// Volume in percent.
+    /// Volume in percent. While a Spotify track is current this is the volume of
+    /// the device that plays it.
     pub fn volume(&self) -> u8 {
-        self.config.volume
+        self.device_volume.filter(|_| self.remote()).unwrap_or(self.config.volume)
     }
 
     /// Sets the volume in percent, clamped. Returns the value set.
     pub fn set_volume(&mut self, percent: i32) -> u8 {
-        self.config.volume = percent.clamp(0, 100) as u8;
+        let percent = percent.clamp(0, 100) as u8;
+        if self.remote() {
+            self.device_volume = Some(percent);
+            self.spotify.send(Request::Volume(percent));
+            return percent;
+        }
+        self.config.volume = percent;
         self.apply_volume(self.fade_gain());
         self.config.volume
     }
@@ -444,7 +584,7 @@ impl Player {
     /// Changes the volume by a number of steps of the configured size.
     pub fn volume_by(&mut self, steps: i8) -> u8 {
         let step = self.config.volume_step.max(1) as i32;
-        self.set_volume(self.config.volume as i32 + steps as i32 * step)
+        self.set_volume(self.volume() as i32 + steps as i32 * step)
     }
 
     /// Sends the volume to the output. The slider is squared so its lower half is usable.
@@ -459,6 +599,9 @@ impl Player {
     }
 
     pub fn set_balance(&mut self, percent: i32) -> i8 {
+        if self.remote() {
+            self.notice("Balance has no effect on Spotify");
+        }
         self.config.balance = percent.clamp(-100, 100) as i8;
         self.engine.shared().set_balance(self.config.balance as f32 / 100.0);
         self.config.balance
@@ -510,6 +653,9 @@ impl Player {
 
     /// Replaces the equalizer settings and sends them to the output.
     pub fn set_eq(&mut self, eq: EqSettings) {
+        if self.remote() {
+            self.notice("EQ has no effect on Spotify tracks");
+        }
         self.eq = eq.sanitized();
         self.config.eq = EqConfig::from_settings(&self.eq);
         self.engine.set_eq(&self.eq);
@@ -559,7 +705,7 @@ impl Player {
     fn auto_key(location: &Location) -> String {
         match location {
             Location::File(path) => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            Location::Url(url) => url.clone(),
+            Location::Url(url) | Location::Spotify(url) => url.clone(),
         }
     }
 
@@ -571,6 +717,9 @@ impl Player {
     /// Saves the current curve as the preset loaded whenever the current track plays
     /// with "auto" on. Returns false when no track is playing.
     pub fn save_auto_preset(&mut self) -> bool {
+        if self.remote() {
+            return false;
+        }
         let Some(key) = self.now_location().map(Self::auto_key).filter(|k| !k.is_empty()) else {
             return false;
         };
@@ -623,7 +772,7 @@ impl Player {
         let mut entries = Vec::new();
         for location in locations {
             match location {
-                Location::Url(_) => entries.push(self.entry_for(location, None, None)),
+                Location::Url(_) | Location::Spotify(_) => entries.push(self.entry_for(location, None, None)),
                 Location::File(path) => {
                     if path.is_dir() {
                         for file in scan::scan_dir(&path, true) {
@@ -644,6 +793,8 @@ impl Player {
                 }
             }
         }
+        let kind = (!replace && !self.playlist.is_empty()).then(|| self.spotify_list());
+        let entries = self.one_kind(entries, kind);
         let count = entries.len();
         if replace {
             if count == 0 {
@@ -664,6 +815,51 @@ impl Player {
             self.playlist_changed();
         }
         count
+    }
+
+    /// Keeps the entries that may share a playlist: Spotify tracks and everything
+    /// else never mix. `spotify` is the kind the playlist already holds, or `None`
+    /// when the first of the entries decides. Says what was left out.
+    fn one_kind(&mut self, entries: Vec<Entry>, spotify: Option<bool>) -> Vec<Entry> {
+        let Some(spotify) = spotify.or_else(|| entries.first().map(|entry| entry.location.is_spotify())) else {
+            return entries;
+        };
+        let total = entries.len();
+        let kept: Vec<Entry> = entries.into_iter().filter(|entry| entry.location.is_spotify() == spotify).collect();
+        let left_out = total - kept.len();
+        if left_out > 0 {
+            self.notice(match (spotify, kept.is_empty(), left_out) {
+                (true, true, _) => "Clear the Spotify playlist first".to_string(),
+                (true, false, 1) => "Left out 1 local entry".to_string(),
+                (true, false, _) => format!("Left out {left_out} local entries"),
+                (false, _, 1) => "Left out 1 Spotify track".to_string(),
+                (false, ..) => format!("Left out {left_out} Spotify tracks"),
+            });
+        }
+        kept
+    }
+
+    /// Replaces the playlist with the tracks of a Spotify playlist, without
+    /// starting playback. An empty result leaves the playlist as it is.
+    fn load_spotify(&mut self, name: &str, tracks: Vec<Track>, skipped: usize) {
+        let entries: Vec<Entry> = tracks
+            .into_iter()
+            .filter_map(|track| Some(self.entry_for(Location::spotify(&track.uri)?, Some(track.title), track.duration)))
+            .collect();
+        if entries.is_empty() {
+            self.notice(format!("Nothing in {name} can be played here"));
+            return;
+        }
+        self.stop();
+        self.playlist.clear();
+        let count = self.playlist.add(entries).len();
+        self.playlist.set_current(Some(0));
+        self.spotify_loaded = true;
+        let tracks = if count == 1 { "track" } else { "tracks" };
+        self.notice(match skipped {
+            0 => format!("Loaded {count} Spotify {tracks}"),
+            _ => format!("Loaded {count} Spotify {tracks}, left out {skipped}"),
+        });
     }
 
     fn entry_for(&self, location: Location, title: Option<String>, duration: Option<Duration>) -> Entry {
@@ -690,6 +886,7 @@ impl Player {
         self.stop();
         self.playlist.clear();
         let entries = items.into_iter().map(|i| self.entry_for(i.location, i.title, i.duration)).collect();
+        let entries = self.one_kind(entries, None);
         let range = self.playlist.add(entries);
         let count = range.len();
         self.request_tags(range);
@@ -713,7 +910,7 @@ impl Player {
     pub fn remove_missing(&mut self) -> usize {
         let removed = self.playlist.remove_where(|e| match &e.location {
             Location::File(path) => !path.exists(),
-            Location::Url(_) => false,
+            Location::Url(_) | Location::Spotify(_) => false,
         });
         self.playlist_changed();
         removed
@@ -836,6 +1033,69 @@ impl Player {
                 }
             }
         }
+        while let Some(update) = self.spotify.try_recv() {
+            self.on_spotify(update);
+        }
+    }
+
+    /// Takes in what the Spotify backend reports. Reports about a track other
+    /// than the current one are of a track the player has moved on from.
+    fn on_spotify(&mut self, update: Update) {
+        let current = |id: TrackId| self.now.as_ref().is_some_and(|now| now.remote && now.id == id);
+        match update {
+            Update::Stage(stage) => self.spotify_stage = stage,
+            Update::Imported { name, tracks, skipped } => self.load_spotify(&name, tracks, skipped),
+            Update::Started { id, device, volume } if current(id) => {
+                self.failures = 0;
+                self.device = Some(device);
+                if volume.is_some() {
+                    self.device_volume = volume;
+                }
+            }
+            Update::Ended { id } if current(id) => {
+                if self.state == PlayState::Stopped {
+                    return;
+                }
+                let next = if self.detached { self.playlist.current() } else { self.playlist.advance(Advance::Auto) };
+                match next {
+                    Some(_) => self.start_current(false),
+                    None => self.stop(),
+                }
+            }
+            Update::Failed { id, .. } if current(id) => {
+                let title = self.now_title().unwrap_or_default();
+                self.notice(format!("Not available: {title}"));
+                self.failures += 1;
+                if self.failures >= SPOTIFY_FAILURES.min(self.playlist.len().max(1)) {
+                    self.stop();
+                    self.notice("Spotify did not play these tracks");
+                    return;
+                }
+                match self.playlist.advance(Advance::Manual) {
+                    Some(_) => self.start_current(false),
+                    None => self.stop(),
+                }
+            }
+            Update::Halted { id, message } if current(id) => {
+                self.stop();
+                self.notice(message);
+            }
+            Update::SignInNeeded { id } if current(id) => {
+                self.stop();
+                self.sign_in_wanted = true;
+            }
+            Update::Paused { id } if current(id) && self.state == PlayState::Playing => self.state = PlayState::Paused,
+            Update::Resumed { id } if current(id) && self.state == PlayState::Paused => self.state = PlayState::Playing,
+            Update::Volume(percent) if self.remote() => self.device_volume = Some(percent),
+            Update::Notice(text) => self.notice(text),
+            _ => {}
+        }
+    }
+
+    /// Title of the entry being played, while it is still in the playlist.
+    fn now_title(&self) -> Option<String> {
+        let now = self.now.as_ref()?;
+        self.playlist.index_of(now.entry).and_then(|i| self.playlist.get(i)).map(|entry| entry.title.clone())
     }
 
     /// True once the audio engine has stopped running, which only a bug in a decoder
@@ -873,13 +1133,13 @@ impl Player {
                     self.playlist.set_current(self.playlist.index_of(plan.entry));
                 }
             }
-            self.now = Some(Now { id, entry: plan.entry, info: Some(info.clone()), stream_title: None });
+            self.now = Some(Now { id, entry: plan.entry, info: Some(info.clone()), stream_title: None, remote: false });
             self.pending_position = None;
         } else if let Some(plan) = self.stale_plans.iter().copied().find(|p| p.id == id) {
             // A plan that was replaced too late to stop: follow what is actually heard.
             self.playlist.set_current(self.playlist.index_of(plan.entry));
             self.detached = self.playlist.index_of(plan.entry).is_none();
-            self.now = Some(Now { id, entry: plan.entry, info: Some(info.clone()), stream_title: None });
+            self.now = Some(Now { id, entry: plan.entry, info: Some(info.clone()), stream_title: None, remote: false });
             self.planned = None;
             self.pending_position = None;
         } else {
@@ -898,7 +1158,7 @@ impl Player {
 
     /// The engine has nothing left to play.
     fn on_finished(&mut self) {
-        if self.state == PlayState::Stopped {
+        if self.state == PlayState::Stopped || self.remote() {
             return;
         }
         self.planned = None;
@@ -978,6 +1238,7 @@ mod tests {
     use crate::audio::engine::OutputKind;
     use crate::audio::testutil::write_wav;
     use crate::core::Frame;
+    use crate::spotify::testing::Scripted;
 
     const RATE: u32 = 8_000;
 
@@ -1073,6 +1334,394 @@ mod tests {
 
     fn current(player: &Player) -> Option<usize> {
         player.playlist.current()
+    }
+
+    const SONG: Duration = Duration::from_secs(200);
+
+    fn spotify_uri(n: usize) -> String {
+        format!("spotify:track:{n:022}")
+    }
+
+    fn spotify_track(n: usize) -> Track {
+        Track { uri: spotify_uri(n), title: format!("Artist - Song {n}"), duration: Some(SONG) }
+    }
+
+    /// The request that plays track `n` of a Spotify rig as the load numbered `id`.
+    fn load(id: TrackId, n: usize) -> Request {
+        Request::Load { id, uri: spotify_uri(n), start: Duration::ZERO, paused: false, duration: Some(SONG) }
+    }
+
+    fn notices(player: &mut Player) -> Vec<String> {
+        std::iter::from_fn(|| player.take_notice()).collect()
+    }
+
+    /// A player whose playlist came from Spotify, with `count` tracks.
+    fn spotify_rig(count: usize) -> (Rig, Scripted) {
+        let mut rig = rig(0);
+        let spotify = Scripted::default();
+        rig.player.set_spotify(Box::new(spotify.clone()));
+        spotify.report(Update::Imported { name: "Mix".into(), tracks: (1..=count).map(spotify_track).collect(), skipped: 0 });
+        rig.player.tick();
+        assert!(rig.player.take_spotify_loaded());
+        notices(&mut rig.player);
+        (rig, spotify)
+    }
+
+    /// Reports an update and lets the player take it in.
+    fn told(rig: &mut Rig, spotify: &Scripted, update: Update) {
+        spotify.report(update);
+        rig.player.tick();
+    }
+
+    #[test]
+    fn a_spotify_playlist_replaces_the_list_and_waits_for_play() {
+        let mut rig = rig(2);
+        let spotify = Scripted::default();
+        rig.player.set_spotify(Box::new(spotify.clone()));
+        rig.player.play();
+        run(&mut rig.player, "the file to start", started);
+
+        // Nothing playable: the list and the playing file stay.
+        told(&mut rig, &spotify, Update::Imported { name: "Talks".into(), tracks: Vec::new(), skipped: 4 });
+        assert_eq!(rig.player.playlist.len(), 2);
+        assert_eq!(rig.player.state(), PlayState::Playing);
+        assert!(!rig.player.take_spotify_loaded());
+        assert_eq!(notices(&mut rig.player), ["Nothing in Talks can be played here"]);
+
+        let mut tracks: Vec<Track> = (1..=3).map(spotify_track).collect();
+        tracks.push(Track { uri: "spotify:episode:0000000000000000000001".into(), title: "A talk".into(), duration: None });
+        tracks[1].title = "  Evil\u{1b}[31m \n name ".into();
+        told(&mut rig, &spotify, Update::Imported { name: "Mix".into(), tracks, skipped: 2 });
+        let player = &mut rig.player;
+        assert!(player.take_spotify_loaded() && !player.take_spotify_loaded());
+        assert_eq!(player.state(), PlayState::Stopped);
+        assert_eq!(player.playlist.len(), 3, "what is not a track address is not taken");
+        assert!(player.spotify_list());
+        assert_eq!(current(player), Some(0));
+        assert_eq!(player.playlist.get(0).unwrap().location, Location::Spotify(spotify_uri(1)));
+        assert_eq!(player.playlist.get(1).unwrap().title, "Evil name");
+        assert_eq!(player.title(), "1. Artist - Song 1 (3:20)");
+        assert_eq!(notices(player), ["Loaded 3 Spotify tracks, left out 2"]);
+        assert_eq!(spotify.requests(), [], "loading asks nothing of Spotify and plays nothing");
+        assert_eq!(Pacer::new().pull(player), 0, "the file was stopped");
+    }
+
+    #[test]
+    fn the_transport_of_a_spotify_track_goes_to_spotify() {
+        let (mut rig, spotify) = spotify_rig(3);
+        let player = &mut rig.player;
+        let local = player.config.volume;
+        assert!(player.play());
+        assert_eq!(spotify.requests(), [load(1, 1)]);
+        assert!(player.remote() && player.state() == PlayState::Playing);
+        let info = player.info().unwrap();
+        assert_eq!((info.codec.as_str(), info.sample_rate, info.bitrate_kbps, info.seekable), ("Spotify", 0, None, true));
+        assert_eq!(player.duration(), Some(SONG));
+        spotify.at(42);
+        assert_eq!(player.position(), Duration::from_secs(42));
+        assert_eq!(player.time_text(), "0:42");
+
+        assert!(player.pause());
+        assert_eq!((spotify.requests(), player.state()), (vec![Request::Pause], PlayState::Paused));
+        assert!(player.pause());
+        assert_eq!((spotify.requests(), player.state()), (vec![Request::Resume], PlayState::Playing));
+        player.pause();
+        assert!(player.play());
+        assert_eq!(spotify.requests(), [Request::Pause, Request::Resume], "Play while paused resumes");
+
+        player.seek_to(Duration::from_secs(500));
+        player.seek_by(-5);
+        assert_eq!(spotify.requests(), [Request::Seek(SONG), Request::Seek(Duration::from_secs(37))]);
+
+        player.next();
+        assert_eq!(spotify.requests(), [load(2, 2)]);
+        player.previous();
+        assert_eq!(spotify.requests(), [load(3, 1)]);
+        player.play();
+        assert_eq!(spotify.requests(), [load(4, 1)], "Play while playing restarts the track");
+        player.play_index(2);
+        assert_eq!(spotify.requests(), [load(5, 3)]);
+
+        assert_eq!(player.set_volume(40), 40);
+        assert_eq!(player.volume_by(1), 40 + player.config.volume_step);
+        assert_eq!(spotify.requests(), [Request::Volume(40), Request::Volume(40 + player.config.volume_step)]);
+        assert_eq!(player.config.volume, local, "the volume of local playback is left alone");
+
+        player.stop();
+        assert_eq!(spotify.requests(), [Request::Stop]);
+        assert_eq!((player.state(), player.position(), player.volume()), (PlayState::Stopped, Duration::ZERO, local));
+        assert_eq!(current(player), Some(2), "the track stays current");
+        player.stop();
+        player.seek_to(Duration::from_secs(5));
+        assert_eq!(spotify.requests(), [], "a stopped player asks nothing");
+        assert_eq!(Pacer::new().pull(player), 0, "the engine made no sound in all this");
+    }
+
+    #[test]
+    fn a_spotify_track_that_ends_is_followed_by_the_playlist_rules() {
+        // In order, then stop at the end, pausing the device.
+        let (mut rig, spotify) = spotify_rig(2);
+        rig.player.play();
+        told(&mut rig, &spotify, Update::Ended { id: 1 });
+        assert_eq!((spotify.requests(), current(&rig.player)), (vec![load(1, 1), load(2, 2)], Some(1)));
+        told(&mut rig, &spotify, Update::Ended { id: 2 });
+        assert_eq!((spotify.requests(), rig.player.state()), (vec![Request::Stop], PlayState::Stopped));
+
+        // Repeat wraps around.
+        let (mut rig, spotify) = spotify_rig(2);
+        rig.player.toggle_repeat();
+        rig.player.play_index(1);
+        told(&mut rig, &spotify, Update::Ended { id: 1 });
+        assert_eq!(spotify.requests(), [load(1, 2), load(2, 1)]);
+
+        // Manual advance plays one track; stop after current is one shot.
+        let (mut rig, spotify) = spotify_rig(3);
+        rig.player.toggle_manual_advance();
+        rig.player.play();
+        told(&mut rig, &spotify, Update::Ended { id: 1 });
+        assert_eq!((spotify.requests(), rig.player.state()), (vec![load(1, 1), Request::Stop], PlayState::Stopped));
+        rig.player.toggle_manual_advance();
+        rig.player.play();
+        rig.player.toggle_stop_after_current();
+        told(&mut rig, &spotify, Update::Ended { id: 2 });
+        assert_eq!(rig.player.state(), PlayState::Stopped);
+        assert!(!rig.player.playlist.stop_after_current());
+
+        // Shuffle plays every track once.
+        let (mut rig, spotify) = spotify_rig(5);
+        rig.player.toggle_shuffle();
+        rig.player.play();
+        for id in 1..=5 {
+            told(&mut rig, &spotify, Update::Ended { id });
+        }
+        let mut played: Vec<String> = spotify
+            .requests()
+            .into_iter()
+            .filter_map(|request| if let Request::Load { uri, .. } = request { Some(uri) } else { None })
+            .collect();
+        assert_eq!(rig.player.state(), PlayState::Stopped);
+        played.sort();
+        assert_eq!(played, (1..=5).map(spotify_uri).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn reports_about_a_track_the_player_left_are_ignored() {
+        let (mut rig, spotify) = spotify_rig(3);
+        rig.player.play();
+        rig.player.next();
+        spotify.requests();
+        // The end of the first track arrives after Next was pressed.
+        for update in [
+            Update::Ended { id: 1 },
+            Update::Failed { id: 1, message: "late".into() },
+            Update::Halted { id: 1, message: "late".into() },
+            Update::SignInNeeded { id: 1 },
+            Update::Paused { id: 1 },
+        ] {
+            told(&mut rig, &spotify, update);
+        }
+        assert_eq!((current(&rig.player), rig.player.state()), (Some(1), PlayState::Playing));
+        assert_eq!(spotify.requests(), []);
+        assert_eq!(notices(&mut rig.player), [] as [&str; 0]);
+        assert!(!rig.player.take_sign_in_wanted());
+
+        // After Stop nothing is current, so nothing moves.
+        rig.player.stop();
+        told(&mut rig, &spotify, Update::Ended { id: 2 });
+        assert_eq!((current(&rig.player), rig.player.state()), (Some(1), PlayState::Stopped));
+    }
+
+    #[test]
+    fn a_spotify_track_that_cannot_play_is_skipped_but_not_the_whole_list() {
+        let (mut rig, spotify) = spotify_rig(6);
+        rig.player.play();
+        told(&mut rig, &spotify, Update::Failed { id: 1, message: "Not available on Spotify".into() });
+        assert_eq!(spotify.requests(), [load(1, 1), load(2, 2)]);
+        assert_eq!(notices(&mut rig.player), ["Not available: Artist - Song 1"]);
+        // One that plays in between starts the count again.
+        told(&mut rig, &spotify, Update::Started { id: 2, device: "Desk".into(), volume: Some(55) });
+        told(&mut rig, &spotify, Update::Failed { id: 2, message: "x".into() });
+        told(&mut rig, &spotify, Update::Failed { id: 3, message: "x".into() });
+        assert_eq!(rig.player.state(), PlayState::Playing);
+        told(&mut rig, &spotify, Update::Failed { id: 4, message: "x".into() });
+        assert_eq!(rig.player.state(), PlayState::Stopped, "three in a row is taken to be the device");
+        assert_eq!(current(&rig.player), Some(3));
+        assert_eq!(notices(&mut rig.player).last().map(String::as_str), Some("Spotify did not play these tracks"));
+        assert_eq!(spotify.requests(), [load(3, 3), load(4, 4), Request::Stop]);
+
+        // A list of one gives up after its one track.
+        let (mut rig, spotify) = spotify_rig(1);
+        rig.player.play();
+        told(&mut rig, &spotify, Update::Failed { id: 1, message: "x".into() });
+        assert_eq!(rig.player.state(), PlayState::Stopped);
+    }
+
+    #[test]
+    fn trouble_with_the_account_or_the_device_stops_on_the_current_track() {
+        let (mut rig, spotify) = spotify_rig(3);
+        rig.player.play_index(1);
+        told(&mut rig, &spotify, Update::Halted { id: 1, message: "No device: open the Spotify app".into() });
+        assert_eq!((rig.player.state(), current(&rig.player)), (PlayState::Stopped, Some(1)));
+        assert_eq!(notices(&mut rig.player), ["No device: open the Spotify app"]);
+        assert_eq!(spotify.requests(), [load(1, 2), Request::Stop]);
+
+        rig.player.play();
+        told(&mut rig, &spotify, Update::SignInNeeded { id: 2 });
+        assert_eq!((rig.player.state(), current(&rig.player)), (PlayState::Stopped, Some(1)));
+        assert!(rig.player.take_sign_in_wanted() && !rig.player.take_sign_in_wanted());
+    }
+
+    #[test]
+    fn what_happens_on_the_spotify_device_shows_in_the_player() {
+        let (mut rig, spotify) = spotify_rig(2);
+        let local = rig.player.config.volume;
+        rig.player.play();
+        assert_eq!((rig.player.volume(), rig.player.spotify_device()), (local, None));
+        told(&mut rig, &spotify, Update::Started { id: 1, device: "Desk".into(), volume: Some(55) });
+        assert_eq!((rig.player.volume(), rig.player.spotify_device()), (55, Some("Desk")));
+        told(&mut rig, &spotify, Update::Paused { id: 1 });
+        assert_eq!(rig.player.state(), PlayState::Paused);
+        told(&mut rig, &spotify, Update::Resumed { id: 1 });
+        assert_eq!(rig.player.state(), PlayState::Playing);
+        told(&mut rig, &spotify, Update::Volume(80));
+        assert_eq!(rig.player.volume(), 80);
+        told(&mut rig, &spotify, Update::Notice("Playing on Kitchen".into()));
+        assert_eq!(notices(&mut rig.player), ["Playing on Kitchen"]);
+        // A device whose volume cannot be set leaves the slider where it was.
+        rig.player.next();
+        told(&mut rig, &spotify, Update::Started { id: 2, device: "TV".into(), volume: None });
+        assert_eq!(rig.player.volume(), 80);
+        rig.player.stop();
+        assert_eq!((rig.player.volume(), rig.player.spotify_device(), rig.player.config.volume), (local, None, local));
+        told(&mut rig, &spotify, Update::Volume(10));
+        assert_eq!(rig.player.volume(), local, "a stopped player keeps its own volume");
+    }
+
+    #[test]
+    fn what_cannot_act_on_a_spotify_track_says_so() {
+        let (mut rig, spotify) = spotify_rig(2);
+        let player = &mut rig.player;
+        player.set_balance(30);
+        player.set_eq(EqSettings::default());
+        assert_eq!(notices(player), [] as [&str; 0], "nothing is said while no Spotify track plays");
+        player.play();
+        for _ in 0..3 {
+            player.set_balance(-20);
+        }
+        player.set_eq(EqSettings::default());
+        assert_eq!(notices(player), ["Balance has no effect on Spotify", "EQ has no effect on Spotify tracks"]);
+        assert_eq!(player.balance(), -20, "the setting is still kept, for local playback");
+        assert!(!player.save_auto_preset());
+        assert!(player.config.auto_presets.is_empty());
+        // A fade would be a volume request per step: the track stops at once.
+        spotify.requests();
+        player.stop_with_fade();
+        assert_eq!((player.state(), spotify.requests()), (PlayState::Stopped, vec![Request::Stop]));
+    }
+
+    #[test]
+    fn spotify_tracks_and_local_entries_never_share_a_playlist() {
+        let (mut rig, spotify) = spotify_rig(2);
+        let file = track(rig.dir.path(), "a.wav", TRACK);
+        let stream = Location::Url("http://example.invalid/radio".into());
+
+        // Adding to a Spotify list: local entries are refused, Spotify tracks join.
+        assert_eq!(rig.player.add_locations(vec![file.clone(), stream.clone()], false), 0);
+        assert_eq!(notices(&mut rig.player), ["Clear the Spotify playlist first"]);
+        assert_eq!(rig.player.add_locations(vec![Location::Spotify(spotify_uri(9)), file.clone()], false), 1);
+        assert_eq!(notices(&mut rig.player), ["Left out 1 local entry"]);
+        assert_eq!(rig.player.playlist.len(), 3);
+        assert!(rig.player.playlist.entries().iter().all(|entry| entry.location.is_spotify()));
+
+        // Opening files replaces the Spotify list, and silences the device.
+        rig.player.play();
+        assert_eq!(rig.player.add_locations(vec![file.clone(), Location::Spotify(spotify_uri(1)), stream.clone()], true), 2);
+        assert_eq!(notices(&mut rig.player), ["Left out 1 Spotify track"]);
+        assert_eq!(spotify.requests(), [load(1, 1), Request::Stop]);
+        assert!(!rig.player.spotify_list() && !rig.player.remote());
+        run(&mut rig.player, "the file to start", started);
+
+        // Adding to a local list: Spotify tracks are left out.
+        let more = vec![Location::Spotify(spotify_uri(1)), Location::Spotify(spotify_uri(2))];
+        assert_eq!(rig.player.add_locations(more.clone(), false), 0);
+        assert_eq!(notices(&mut rig.player), ["Left out 2 Spotify tracks"]);
+        assert_eq!(rig.player.playlist.len(), 2);
+
+        // The first entry decides what a mixed set becomes, and an empty list takes either.
+        assert_eq!(rig.player.add_locations(vec![more[0].clone(), file.clone(), more[1].clone()], true), 2);
+        assert_eq!(notices(&mut rig.player), ["Left out 1 local entry"]);
+        assert!(rig.player.spotify_list() && rig.player.remote());
+        assert_eq!(Pacer::new().pull(&rig.player), 0, "the file is silent once a Spotify track is current");
+        rig.player.stop();
+        rig.player.playlist.clear();
+        assert_eq!(rig.player.add_locations(vec![file], false), 1);
+        assert!(!rig.player.spotify_list());
+    }
+
+    #[test]
+    fn a_playlist_file_of_both_kinds_loads_as_the_kind_of_its_first_entry() {
+        let (mut rig, spotify) = spotify_rig(1);
+        let dir = rig.dir.path().to_path_buf();
+        track(&dir, "a.wav", TRACK);
+        let mixed = dir.join("mixed.m3u8");
+        std::fs::write(&mixed, format!("#EXTM3U\n#EXTINF:200,Artist - Song 7\n{}\na.wav\n{}\n", spotify_uri(7), spotify_uri(8))).unwrap();
+        assert_eq!(rig.player.load_playlist_file(&mixed).unwrap(), 2);
+        assert_eq!(notices(&mut rig.player), ["Left out 1 local entry"]);
+        assert_eq!(rig.player.playlist.get(0).unwrap().title, "Artist - Song 7");
+        assert_eq!(rig.player.playlist.get(0).unwrap().duration, Some(SONG));
+        assert_eq!(rig.player.playlist.get(1).unwrap().title, spotify_uri(8), "a track without a title shows its address");
+
+        std::fs::write(&mixed, format!("a.wav\n{}\n", spotify_uri(7))).unwrap();
+        assert_eq!(rig.player.load_playlist_file(&mixed).unwrap(), 1);
+        assert_eq!(notices(&mut rig.player), ["Left out 1 Spotify track"]);
+        assert!(!rig.player.spotify_list());
+        assert_eq!(spotify.requests(), []);
+    }
+
+    #[test]
+    fn a_spotify_playlist_survives_a_restart_without_asking_spotify() {
+        let (mut rig, spotify) = spotify_rig(3);
+        rig.player.config.resume_position = true;
+        rig.player.play_index(1);
+        spotify.at(77);
+        rig.player.save_session(rig.dir.path()).unwrap();
+        let saved = std::fs::read_to_string(rig.dir.path().join(PLAYLIST_FILE)).unwrap();
+        assert!(saved.contains(&format!("#EXTINF:200,Artist - Song 2\n{}\n", spotify_uri(2))), "{saved}");
+
+        let (engine, events) = Engine::start(OutputKind::Manual { sample_rate: RATE }).unwrap();
+        let (config, _) = Config::load(rig.dir.path());
+        let mut player = Player::new(engine, events, config);
+        let spotify = Scripted::default();
+        player.set_spotify(Box::new(spotify.clone()));
+        player.restore_session(rig.dir.path());
+        player.tick();
+        assert_eq!(player.playlist.len(), 3);
+        assert!(player.spotify_list());
+        assert_eq!((current(&player), player.state()), (Some(1), PlayState::Stopped));
+        assert_eq!(player.title(), "2. Artist - Song 2 (3:20)");
+        assert_eq!(spotify.requests(), [], "restoring signs in to nothing and plays nothing");
+
+        // Play then goes on where the track was left, as the setting asks.
+        player.play();
+        let resumed = Request::Load { id: 1, uri: spotify_uri(2), start: Duration::from_secs(77), paused: false, duration: Some(SONG) };
+        assert_eq!(spotify.requests(), [resumed]);
+        player.shutdown();
+        assert_eq!(spotify.requests(), [Request::Shutdown]);
+    }
+
+    #[test]
+    fn without_a_backend_a_spotify_track_stops_with_a_message() {
+        let mut rig = rig(0);
+        rig.player.add_locations(vec![Location::Spotify(spotify_uri(1))], true);
+        assert!(rig.player.remote());
+        rig.player.tick();
+        assert_eq!(rig.player.state(), PlayState::Stopped);
+        assert_eq!(notices(&mut rig.player), ["Spotify is not available here"]);
+        rig.player.spotify_request(Request::Open);
+        rig.player.tick();
+        assert_eq!(*rig.player.spotify_stage(), Stage::Failed("Spotify is not available here".into()));
+        rig.player.spotify_request(Request::Open);
+        assert_eq!(*rig.player.spotify_stage(), Stage::Idle, "trying again shows the loading text at once");
     }
 
     #[test]

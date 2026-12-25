@@ -9,21 +9,29 @@ rust-version = "1.89"
 [dependencies]
 anyhow = "1.0.105"
 audioadapter-buffers = "5.2.0"
+base64 = "0.22.1"
 biquad = "0.6.0"
 cpal = "0.18.2"
 directories = "6.0.0"
+getrandom = "0.3.4"
 lofty = "0.26.0"
 ratatui = "0.30.2"
 realfft = "3.5.1"
 rtrb = "0.4.1"
 rubato = "5.1.1"
 serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.10.9"
 symphonia-adapter-libopus = { version = "0.3.0", optional = true }
 symphonia = { version = "0.6.1", default-features = false, features = ["opt-simd", "mp3", "mp2", "flac", "ogg", "vorbis", "wav", "pcm", "adpcm", "aac", "isomp4", "alac", "aiff", "id3v1", "id3v2", "ape"] }
 toml = "1.2.3"
 unicode-segmentation = "1.14.0"
 unicode-width = "0.2.3"
 ureq = "3.6.0"
+
+[target.'cfg(unix)'.dependencies]
+# Leaving in the normal way when the terminal goes away (src/ui/closing.rs).
+signal-hook = "0.3.18"
 
 [dev-dependencies]
 # The screenshot tool (examples/shot) draws with these.

@@ -234,7 +234,7 @@ fn first_entry(body: &[u8], mime: Option<&str>, path_ext: Option<&str>) -> anyho
         .into_iter()
         .find_map(|item| match item.location {
             Location::Url(url) => Some(url),
-            Location::File(_) => None,
+            Location::File(_) | Location::Spotify(_) => None,
         })
         .ok_or_else(|| anyhow!("no stream URL in the station playlist"))
 }
