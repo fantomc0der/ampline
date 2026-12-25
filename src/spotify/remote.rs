@@ -252,6 +252,7 @@ impl Remote {
     }
 
     pub fn handle(&mut self, request: Request, now: Instant) {
+        self.note_wake(now);
         match request {
             Request::Open => self.open(),
             Request::SignIn { client_id } => self.sign_in(&client_id),
@@ -271,8 +272,17 @@ impl Remote {
     /// Does what is due at `now`: one page of a listing, a volume that has rested,
     /// a report from the device, the end of the track.
     pub fn tick(&mut self, now: Instant) {
-        // Long waits are planned, between two reports for one. Only waking long after
-        // the time planned means that the computer slept.
+        self.note_wake(now);
+        self.step_library(now);
+        self.step_volume(now);
+        self.step_playback(now);
+        self.wake_by = self.wait(now).map(|wait| now + wait);
+    }
+
+    /// Notices that the computer slept. Long waits are planned, between two reports
+    /// for one, so only waking long after the time planned means that. Whichever of
+    /// a request and the time comes first after the sleep sees it.
+    fn note_wake(&mut self, now: Instant) {
         let slept = self.wake_by.is_some_and(|by| now.saturating_duration_since(by) > SLEEP_GAP);
         if slept && let Some(track) = &mut self.track {
             // Anything may have happened meanwhile: ask before acting on the clock.
@@ -282,10 +292,6 @@ impl Remote {
                 self.next_poll = Some(now);
             }
         }
-        self.step_library(now);
-        self.step_volume(now);
-        self.step_playback(now);
-        self.wake_by = self.wait(now).map(|wait| now + wait);
     }
 
     /// How long the worker may sleep when no request arrives, or `None` when
@@ -1982,6 +1988,15 @@ mod tests {
         rig.fake.report(shows(OTHER, true, 5000));
         let woke = rig.after(3_600_000);
         assert_eq!(woke, [Update::Halted { id: 1, message: "Spotify is playing something else".into() }]);
+
+        // The same when a key press is the first thing after the sleep.
+        let mut rig = Rig::new();
+        rig.playing(1, A);
+        rig.after(1000);
+        rig.fake.report(shows(OTHER, true, 5000));
+        rig.now += Duration::from_secs(3600);
+        assert_eq!(rig.send(Request::Volume(50)), []);
+        assert_eq!(rig.after(0), [Update::Halted { id: 1, message: "Spotify is playing something else".into() }]);
 
         // Or it still shows our track, paused where the lid closed.
         let mut rig = Rig::new();
