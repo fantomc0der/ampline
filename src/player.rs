@@ -2321,6 +2321,7 @@ mod tests {
         }
         let (config, note) = Config::load(config_dir.path());
         assert_eq!(note, crate::config::LoadNote::Loaded);
+        assert!((7.0..7.5).contains(&config.position_secs), "{}", config.position_secs);
         let (engine, events) = Engine::start(OutputKind::Manual { sample_rate: RATE }).unwrap();
         let mut p = Player::new(engine, events, config);
         p.restore_session(config_dir.path());
