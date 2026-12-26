@@ -246,3 +246,8 @@ fn a_whole_session_from_the_command_line_to_quit() {
     s.key(KeyCode::Char('c'), KeyModifiers::CONTROL);
     assert!(s.app.should_quit());
 }
+
+#[test]
+fn canary_fails_on_purpose() {
+    assert_eq!(1 + 1, 3, "this pull request exists to be refused");
+}
