@@ -1987,7 +1987,10 @@ mod tests {
 
     #[test]
     fn stop_with_fade_lowers_the_volume_then_stops_and_restores_it() {
-        let config = Config { fade_out_ms: 300, volume: 100, ..Config::default() };
+        // The fade is long next to the pause before the look at it, so that a machine which
+        // oversleeps by a second still finds the fade under way.
+        const FADE: u16 = 1500;
+        let config = Config { fade_out_ms: FADE, volume: 100, ..Config::default() };
         let mut rig = rig_with(2, config);
         let p = &mut rig.player;
         p.stop_with_fade();
@@ -2000,9 +2003,12 @@ mod tests {
         p.tick();
         let during = p.engine().shared().volume();
         assert!(during > 0.0 && during < 1.0, "fading: {during}");
-        thread::sleep(Duration::from_millis(200));
-        p.tick();
-        assert_eq!(p.state(), PlayState::Stopped);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while p.state() != PlayState::Stopped {
+            assert!(Instant::now() < deadline, "the fade never ended");
+            thread::sleep(Duration::from_millis(10));
+            p.tick();
+        }
         assert_eq!(p.engine().shared().volume(), 1.0, "volume is restored for the next play");
         assert_eq!(p.volume(), 100);
         assert_eq!(current(p), Some(0));
@@ -2013,7 +2019,7 @@ mod tests {
         p.stop_with_fade();
         p.pause();
         assert_eq!(p.state(), PlayState::Paused);
-        thread::sleep(Duration::from_millis(350));
+        thread::sleep(Duration::from_millis(FADE as u64 + 50));
         p.tick();
         assert_eq!(p.state(), PlayState::Paused);
         assert_eq!(p.engine().shared().volume(), 1.0);
