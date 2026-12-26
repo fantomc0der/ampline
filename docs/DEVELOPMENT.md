@@ -10,6 +10,8 @@ cargo test
 
 The tests need no sound device: they pull audio by hand or use the silent output. `cargo test -- --ignored` also opens the real sound device and plays silence through it.
 
+`rust-toolchain.toml` names the Rust version, and rustup installs it the first time `cargo` runs in the folder. Every pull request runs the three commands on Linux, macOS and Windows with Opus decoding on, once more on Linux as written above, and checks that the oldest supported Rust (`rust-version` in `Cargo.toml`) still compiles the project. `.github/workflows/ci.yml` has the details.
+
 ## Seeing the interface
 
 A test can say which character is in which cell, but not whether two things touch, whether a digit is taller than its neighbor, or whether a pane looks right. For that there is a screenshot tool. It runs the program without a terminal, presses keys, and saves what the screen would show as a PNG.
