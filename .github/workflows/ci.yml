@@ -60,7 +60,7 @@ jobs:
       # Runs when the lint failed too, so one run shows both.
       - name: Test
         if: ${{ !cancelled() }}
-        run: cargo test --locked --features opus
+        run: cargo test --locked --features opus --no-fail-fast
 
   # What `cargo build` gives someone who builds from source.
   default-features:
@@ -84,7 +84,7 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test
         if: ${{ !cancelled() }}
-        run: cargo test --locked
+        run: cargo test --locked --no-fail-fast
 
   # The oldest Rust that Cargo.toml promises (rust-version) still compiles it.
   msrv:
