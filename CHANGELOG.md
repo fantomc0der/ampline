@@ -4,7 +4,7 @@ What changed in each release of Ampline, newest first. The layout follows [Keep 
 
 Ampline follows semantic versioning, read from the seat of the person using it. A patch release (1.0.x) only fixes things. A minor release (1.x.0) adds things, and your keys, command-line options, settings file and saved playlists keep working. Only a major release may remove or change one of those. A newer version always reads an older version's settings; going back to an older version is not promised.
 
-The minimum Rust version, the Cargo features and the exact look of the screen are not part of that promise.
+The minimum Rust version, the Cargo features and the exact look of the screen are not part of that promise. The oldest systems the downloads run on are named in the README, and a release that raises them says so in its notes.
 
 ## Unreleased
 
@@ -38,11 +38,11 @@ Unpack the file and run `ampline`. There is nothing else to install. Each archiv
 
 Before you run it:
 
-- The downloads are not signed. Windows may show "Windows protected your PC" for a copy fetched with a web browser: choose "More info", then "Run anyway". macOS refuses an unsigned program that a web browser downloaded: fetch it with `curl` as the README shows, or allow it once under System Settings, Privacy & Security.
+- The downloads are not signed. Windows may show "Windows protected your PC" for a copy fetched with a web browser: choose "More info", then "Run anyway". macOS may refuse an unsigned program that a web browser downloaded: fetch it with `curl` as the README shows, or allow it once under System Settings, Privacy & Security.
 - macOS needs version 11 or newer.
 - Linux needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and newer) and the ALSA library, which desktop systems already have.
 - Ampline was written and used on Windows. The macOS and Linux downloads pass the whole test suite on those systems, but nobody has yet reported hearing them play. If you do, [an issue](https://github.com/fantomc0der/ampline/issues) that says "it plays" is as welcome as one that reports a fault.
 
-What a terminal cannot do, and what was left out, is listed in [docs/COMPROMISES.md](https://github.com/fantomc0der/ampline/blob/v1.0.0/docs/COMPROMISES.md#known-limits).
+What changed in the move from a desktop window to a terminal, and the known limits, are in [docs/COMPROMISES.md](https://github.com/fantomc0der/ampline/blob/v1.0.0/docs/COMPROMISES.md).
 
 From this release on the version number makes a promise about your keys, command-line options, settings and saved playlists. It is at the top of the [changelog](https://github.com/fantomc0der/ampline/blob/v1.0.0/CHANGELOG.md).

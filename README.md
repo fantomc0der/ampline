@@ -57,7 +57,7 @@ Move `ampline` to a folder on your `PATH` to start it from anywhere.
 What each system needs:
 
 - **Windows** needs nothing installed. The download is not signed, so a copy fetched with a web browser may be met by "Windows protected your PC": choose "More info", then "Run anyway".
-- **macOS** 11 or newer. The download is not signed, and macOS refuses to open an unsigned program that a web browser downloaded. Download with the `curl` command above instead, or allow it once under System Settings, Privacy & Security, "Open Anyway".
+- **macOS** needs version 11 or newer. The download is not signed, and macOS may refuse to open an unsigned program that a web browser downloaded. Download with the `curl` command above instead, or allow it once under System Settings, Privacy & Security, "Open Anyway".
 - **Linux** needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and newer) and the ALSA library, which desktop systems already have. If you see `error while loading shared libraries: libasound.so.2`, install `libasound2t64` (Debian 13, Ubuntu 24.04 and newer), `libasound2` (older Debian and Ubuntu) or `alsa-lib` (Fedora, Arch).
 
 Ampline was written and used on Windows. The macOS and Linux downloads pass the whole test suite on those systems, but nobody has yet reported hearing them play. If you do, [an issue](https://github.com/fantomc0der/ampline/issues) that says "it plays" is as welcome as one that reports a fault.
@@ -66,7 +66,7 @@ A terminal with truecolor and Unicode block characters gives the best picture (W
 
 ### Build from source
 
-Requires Rust 1.89 or newer. If you have rustup, `cargo` uses the version that `rust-toolchain.toml` names and downloads it the first time.
+Requires Rust 1.89 or newer.
 
 ```sh
 cargo install --locked --git https://github.com/fantomc0der/ampline
@@ -78,6 +78,8 @@ or, in a clone, build without installing:
 cargo build --release
 ./target/release/ampline
 ```
+
+In a clone, if you have rustup, `cargo` uses the version that `rust-toolchain.toml` names and downloads it the first time.
 
 On Linux, install the ALSA development headers first (`libasound2-dev` on Debian and Ubuntu). Windows and macOS need nothing extra.
 
