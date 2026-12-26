@@ -118,6 +118,7 @@ pub fn all() -> Vec<Scene> {
         app("jump", (80, 30), vec![k('j'), k('n'), k('i')]),
         app("file-info", (80, 30), vec![Step::Key(KeyCode::Char('3'), KeyModifiers::ALT)]),
         app("open-files", (100, 36), vec![k('l')]),
+        app("add-folder", (80, 24), vec![Step::Key(KeyCode::Char('L'), KeyModifiers::SHIFT), down, k(' ')]),
         sheet("sheet-seek", (80, 6 * MAIN_TALL), seek_sheet),
         sheet("sheet-digits", (64, 16), digits_sheet),
         sheet("sheet-main-tall", (110, 6 * MAIN_TALL), |buf, theme| main_sizes(buf, theme, MAIN_TALL)),

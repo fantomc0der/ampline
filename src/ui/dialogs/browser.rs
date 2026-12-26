@@ -340,8 +340,8 @@ impl View for FileDialog {
 
     fn render(&mut self, buf: &mut Buffer, screen: Rect, theme: &Theme, hits: &mut HitMap, _ctx: &DialogContext) {
         let (title, hint) = match self.browser.mode {
-            Mode::OpenFiles => ("Open files", "Enter open  Space mark  a take folder/marked  Esc close"),
-            Mode::AddFolder => ("Add folder", "Enter browse  Space mark  a add folder/marked  Esc close"),
+            Mode::OpenFiles => ("Open files", "Enter open  Space mark  A take folder/marked  Esc close"),
+            Mode::AddFolder => ("Add folder", "Enter browse  Space mark  A add folder/marked  Esc close"),
             Mode::LoadPlaylist => ("Load playlist", "Enter load  Backspace up  Esc close"),
             _ => ("Add files", "Enter add  Space mark  Ctrl+Enter folder/marked  Esc close"),
         };
@@ -488,6 +488,8 @@ mod tests {
         highlight(&mut d, &s, "b10");
         press(&mut d, &s, KeyCode::Char(' '));
         assert_eq!(press(&mut d, &s, KeyCode::Char('a')), added(&[dir.path().join("b10")], false));
+        // The hint names the key as the other keys are named, with a capital.
+        assert!(screen(&mut d, &s).contains("Space mark  A add folder/marked  Esc close"));
 
         let mut d = open(DialogKind::OpenFiles, &s);
         assert_eq!(press(&mut d, &s, KeyCode::Char('a')), added(&here, true));
