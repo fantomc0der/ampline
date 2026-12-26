@@ -9,11 +9,18 @@
 #   pull request has built every download before it is merged;
 # - when the workflow is started by hand.
 #
-# Three jobs, with three levels of trust:
-#   plan     decides, and checks the version, the lock file and the changelog
-#   build    compiles the project and every crate it uses; read-only token
-#   publish  holds the token that can write a release and sign for it, and
-#            runs no code from the project: it only moves files
+# The jobs, and what each is trusted with:
+#   plan          decides, and checks the version, the lock file and the
+#                 changelog
+#   build         compiles and tests the project and every crate it uses;
+#                 read-only token
+#   oldest-linux  starts the Linux downloads on the oldest systems promised
+#   assemble      puts together exactly what a release holds: the downloads,
+#                 the checksums, the notes; no token
+#   publish       holds the token that can write a release and sign for it,
+#                 and runs no code from the project: it only moves files
+# Everything but publish runs in a dry run too, so nothing there is tried
+# for the first time when a release is being published.
 #
 # The release is created in one step that makes the tag last. A run that
 # fails leaves no tag, so "Re-run failed jobs" is safe. A published release
@@ -75,8 +82,9 @@ jobs:
         env:
           CHECK_TAG: "true"
         run: bash .github/scripts/release-plan.sh notes.md
+      # Empty when the version did not change. A dry run still carries it along.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.plan.outputs.changed == 'true' && github.event.pull_request.head.repo.fork != true
+        if: github.event.pull_request.head.repo.fork != true
         with:
           name: release-notes
           path: notes.md
@@ -138,6 +146,10 @@ jobs:
       # No cache: a release is built from nothing but the sources.
       - name: Build
         run: cargo build --release --locked --features "$FEATURES" --target "$TARGET"
+      # The whole suite, built the way the download is and run on the kind of
+      # machine it is for. CI tests an unoptimized build on three of the five.
+      - name: Test
+        run: cargo test --release --locked --features "$FEATURES" --target "$TARGET" --no-fail-fast
       - name: Write the third-party notices
         run: bash .github/scripts/third-party-notices.sh "$TARGET" "$FEATURES" THIRD-PARTY-NOTICES.txt
       - name: Package
@@ -256,9 +268,60 @@ jobs:
           echo "$reported"
           test "$reported" = "ampline $VERSION"
 
+  # What the release will hold, put together and checked. In a dry run this is
+  # where the work stops; the result can be downloaded from the run.
+  assemble:
+    name: Assemble
+    needs: [plan, build, oldest-linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release
+          pattern: ampline-*
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+      - name: Check that every download is here, and nothing else
+        working-directory: release
+        run: |
+          ls -lA
+          expected="ampline-aarch64-apple-darwin.tar.gz
+          ampline-aarch64-unknown-linux-gnu.tar.gz
+          ampline-x86_64-apple-darwin.tar.gz
+          ampline-x86_64-pc-windows-msvc.zip
+          ampline-x86_64-unknown-linux-gnu.tar.gz"
+          test "$(ls -A | sort)" = "$(echo "$expected" | sed 's/^ *//' | sort)"
+      - name: Write the checksums
+        working-directory: release
+        run: sha256sum ampline-* > SHA256SUMS && cat SHA256SUMS && sha256sum --check --strict SHA256SUMS
+      - name: Write the release notes
+        run: |
+          {
+            cat notes.md
+            echo
+            echo "---"
+            echo
+            echo "[How to install](https://github.com/$GITHUB_REPOSITORY/blob/v$VERSION/README.md#install) · [Security](https://github.com/$GITHUB_REPOSITORY/blob/v$VERSION/SECURITY.md)"
+          } > body.md
+          cat body.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            release/
+            body.md
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
     name: Publish
-    needs: [plan, build, oldest-linux]
+    needs: [plan, assemble]
     if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -274,44 +337,21 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: dist
-          pattern: ampline-*
-          merge-multiple: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-notes
-      - name: Check that every download is here, and nothing else
-        working-directory: dist
-        run: |
-          ls -lA
-          expected="ampline-aarch64-apple-darwin.tar.gz
-          ampline-aarch64-unknown-linux-gnu.tar.gz
-          ampline-x86_64-apple-darwin.tar.gz
-          ampline-x86_64-pc-windows-msvc.zip
-          ampline-x86_64-unknown-linux-gnu.tar.gz"
-          test "$(ls -A | sort)" = "$(echo "$expected" | sed 's/^ *//' | sort)"
-      - name: Write the checksums
-        working-directory: dist
-        run: sha256sum ampline-* > SHA256SUMS && cat SHA256SUMS
+          name: release
+      - name: List what is about to be published
+        run: ls -lA release && test "$(ls -A release | wc -l)" -eq 6 && test -s body.md
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: dist/*
+          subject-path: release/*
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          {
-            cat notes.md
-            echo
-            echo "---"
-            echo
-            echo "[How to install](https://github.com/$GITHUB_REPOSITORY/blob/v$VERSION/README.md#install) · [Security](https://github.com/$GITHUB_REPOSITORY/blob/v$VERSION/SECURITY.md)"
-          } > body.md
           kind=(--latest)
           if [[ $VERSION == *-* ]]; then kind=(--prerelease --latest=false); fi
           # With files given, the release stays a draft until every one is
           # uploaded. The tag is made when it is published.
-          gh release create "v$VERSION" dist/* \
+          gh release create "v$VERSION" release/* \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Ampline $VERSION" --notes-file body.md "${kind[@]}"
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$VERSION" > release.json

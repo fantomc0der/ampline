@@ -24,6 +24,17 @@ if command -v cygpath > /dev/null; then
     cargo_home=$(cygpath -u "$cargo_home")
 fi
 registry=("$cargo_home"/registry/src/*/)
+
+# Crates that publish no license file of their own. They are listed with their
+# license and their source only. All are under MIT, Apache-2.0 or Zlib, by
+# their own choice of any one, and those texts are in the file many times
+# over. The second line is the family that reaches Apple's frameworks, which
+# only a macOS build has. A crate that is not named here and has no license
+# file stops the build, so that someone looks at it.
+without_file=" dasp_sample lofty lofty_attr ogg_pager
+    block2 dispatch2 objc2 objc2-audio-toolbox objc2-core-audio objc2-core-audio-types
+    objc2-core-foundation objc2-encode objc2-foundation "
+without_file=" $(echo $without_file) "
 [[ -d ${registry[0]} ]] || {
     echo "::error::No crate sources in ${registry[0]}. Build first."
     exit 1
@@ -64,9 +75,16 @@ registry=("$cargo_home"/registry/src/*/)
                 esac
             done
 
-            if [[ $found == false && -z $license ]]; then
-                echo "::error::$name $version has neither a license file nor a license field." >&2
-                exit 1
+            if [[ $found == false ]]; then
+                if [[ -z $license ]]; then
+                    echo "::error::$name $version has neither a license file nor a license field." >&2
+                    exit 1
+                fi
+                if [[ $without_file != *" $name "* ]]; then
+                    echo "::error::$name $version ($license) ships no license file. Look at its license, then add it to the list in this script." >&2
+                    exit 1
+                fi
+                echo "No license file in this crate. Its license is named above."
             fi
         done
 } > "$out"

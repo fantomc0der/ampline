@@ -87,8 +87,9 @@ A version with a hyphen, such as `1.3.0-rc.1`, is published as a pre-release and
 
 A published release cannot be changed, and its tag and version number cannot be used again, even after the release is deleted. The repository is set up that way so that a download never changes after someone has checked it. So:
 
-- If the run failed before publishing for a passing reason (a runner that died, a network error), use "Re-run failed jobs" on it. Nothing was tagged, so nothing is in the way.
+- If the run failed before publishing for a passing reason (a runner that died, a network error), use "Re-run failed jobs" on it. Nothing was tagged, so nothing is in the way. After a week the files the earlier jobs built are gone, and it has to be "Re-run all jobs".
 - If something has to be fixed first, in the workflow or in the program, merge the fix and then release the next number (`1.2.4`, or `rc.2`), with the changelog section renamed to match. There is no way to publish by hand, on purpose: one way to publish is one thing to keep safe.
+- GitHub's "Revert" button on a release pull request does not undo the release, and its pull request fails `Release plan`, as it should: the version it goes back to is published already. Revert the change in the program and release the next number.
 - Do not write `[skip ci]` or `[skip actions]` in a pull request's description. The description becomes the commit message on `main`, and those words stop the workflows there, the release among them.
 
 ### What the downloads are made of
@@ -98,7 +99,8 @@ A published release cannot be changed, and its tag and version number cannot be 
 - The Linux programs are built inside Debian 12, so they start on any system with glibc 2.35 or newer, which takes in Debian 12 and Ubuntu 22.04. The workflow reads the highest glibc version the program asks for and fails above 2.35, then starts each download in a clean Debian 12 and Ubuntu 22.04. The image is pinned by its digest in the workflow; nothing updates that by itself. Changing it is safe at any time, because rustup inside the image takes the Rust version from `rust-toolchain.toml` whatever the image came with.
 - The macOS programs are built for macOS 11 and newer (`MACOSX_DEPLOYMENT_TARGET` in the workflow), and the workflow reads that back from each program.
 - The Windows program has the C runtime linked in (`.cargo/config.toml`), so it needs nothing installed.
-- Each archive holds the program, `LICENSE` and `THIRD-PARTY-NOTICES.txt`. The notices are written by `.github/scripts/third-party-notices.sh` from the license files of the crates that were compiled in.
+- Each archive holds the program, `LICENSE` and `THIRD-PARTY-NOTICES.txt`. The notices are written by `.github/scripts/third-party-notices.sh` from the license files of the crates that were compiled in. A few crates publish no license file; the script names them, and stops the build when a new one appears, so that a dependency update which brings one in shows up red.
+- Before anything is packaged, each build runs the whole test suite on the optimized program, on the kind of machine the download is for. CI tests an unoptimized build, on three of the five.
 - `SHA256SUMS` lists the archives, and the release carries an attestation that says which workflow run built each file.
 
-The build job gets a token that can only read, and compiles everything. The publish job gets the token that can write a release and sign for it, and runs no code from the project or its crates: it only moves the files the build made. Keep that split when changing the workflow.
+The build job gets a token that can only read, and compiles everything. `Assemble` gets no token and puts together what the release will hold; it runs in a dry run too. The publish job gets the token that can write a release and sign for it, and runs no code from the project or its crates: it only attests and uploads what `Assemble` made. Keep that split when changing the workflow.
