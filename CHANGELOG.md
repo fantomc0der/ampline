@@ -4,45 +4,45 @@ What changed in each release of Ampline, newest first. The layout follows [Keep 
 
 Ampline follows semantic versioning, read from the seat of the person using it. A patch release (1.0.x) only fixes things. A minor release (1.x.0) adds things, and your keys, command-line options, settings file and saved playlists keep working. Only a major release may remove or change one of those. A newer version always reads an older version's settings; going back to an older version is not promised.
 
-The minimum Rust version, the Cargo features and the exact look of the screen are not part of that promise.
+The minimum Rust version, the Cargo features and the exact look of the screen are not part of that promise. The oldest systems the downloads run on are named in the README, and a release that raises them says so in its notes.
 
 ## Unreleased
 
-## 1.0.0-rc.1 - 2026-12-26
+## 1.0.0 - 2026-12-26
 
-A candidate for 1.0.0, published so that the downloads can be tried before the release itself. If nothing turns up, 1.0.0 will be the same program. A candidate promises nothing about the versions that follow it.
+The first release. Ampline is a classic-style music player for the terminal, in the manner of the late-90s desktop players: single-key transport controls, a playlist editor, a 10-band equalizer, a spectrum analyzer and an oscilloscope.
 
-This is the first version that can be downloaded and run without building it:
+What it does:
 
-- Windows 10 and 11 on x86-64: `ampline-x86_64-pc-windows-msvc.zip`
-- macOS 11 and newer on Apple silicon: `ampline-aarch64-apple-darwin.tar.gz`
-- macOS 11 and newer on Intel: `ampline-x86_64-apple-darwin.tar.gz`
-- Linux on x86-64: `ampline-x86_64-unknown-linux-gnu.tar.gz`
-- Linux on 64-bit ARM: `ampline-aarch64-unknown-linux-gnu.tar.gz`
+- Plays MP3, MP2, FLAC, Ogg Vorbis, Opus, WAV, AIFF, AAC (LC) and ALAC, with gapless track changes and seeking.
+- A playlist editor with multi-selection, sorting, a play queue and jump to file. It reads and writes `.m3u`, `.m3u8` and `.pls`.
+- Shuffle that plays every track once before any repeats, repeat, and stop after the current track.
+- A 10-band equalizer with preamp, presets, per-track presets and `.eqf` import and export.
+- A spectrum analyzer and an oscilloscope, each in several styles.
+- Internet radio over http and https, with live stream titles.
+- Spotify playlists, played by the Spotify app and controlled from Ampline. This needs Spotify Premium and a one-time setup.
+- Full mouse support, four color themes, a compact one-line mode, and layouts for very small terminals.
+- The playlist, the current track, the volume, the equalizer and the view are kept between sessions.
 
-Linux needs glibc 2.35 or newer (Debian 12, Ubuntu 22.04 and newer) and the ALSA library, which desktop systems already have. Each archive holds the program, its license and the licenses of the libraries inside it. Opus decoding is included.
+Downloads:
 
-To try it on macOS or Linux, with the file name for your computer:
+| Computer | File |
+|---|---|
+| Windows 10 or 11 | [ampline-x86_64-pc-windows-msvc.zip](https://github.com/fantomc0der/ampline/releases/download/v1.0.0/ampline-x86_64-pc-windows-msvc.zip) |
+| Mac with Apple silicon (M1 or later) | [ampline-aarch64-apple-darwin.tar.gz](https://github.com/fantomc0der/ampline/releases/download/v1.0.0/ampline-aarch64-apple-darwin.tar.gz) |
+| Mac with an Intel processor | [ampline-x86_64-apple-darwin.tar.gz](https://github.com/fantomc0der/ampline/releases/download/v1.0.0/ampline-x86_64-apple-darwin.tar.gz) |
+| Linux, 64-bit Intel or AMD | [ampline-x86_64-unknown-linux-gnu.tar.gz](https://github.com/fantomc0der/ampline/releases/download/v1.0.0/ampline-x86_64-unknown-linux-gnu.tar.gz) |
+| Linux, 64-bit ARM | [ampline-aarch64-unknown-linux-gnu.tar.gz](https://github.com/fantomc0der/ampline/releases/download/v1.0.0/ampline-aarch64-unknown-linux-gnu.tar.gz) |
 
-```sh
-curl -LO https://github.com/fantomc0der/ampline/releases/download/v1.0.0-rc.1/ampline-aarch64-apple-darwin.tar.gz
-tar xzf ampline-aarch64-apple-darwin.tar.gz
-./ampline-aarch64-apple-darwin/ampline
-```
+Unpack the file and run `ampline`. There is nothing else to install. Each archive holds the program, its license and the licenses of the libraries inside it.
 
-On Windows:
+Before you run it:
 
-```powershell
-curl.exe -LO https://github.com/fantomc0der/ampline/releases/download/v1.0.0-rc.1/ampline-x86_64-pc-windows-msvc.zip
-tar -xf ampline-x86_64-pc-windows-msvc.zip
-.\ampline-x86_64-pc-windows-msvc\ampline.exe
-```
+- The downloads are not signed. Windows may show "Windows protected your PC" for a copy fetched with a web browser: choose "More info", then "Run anyway". macOS may refuse an unsigned program that a web browser downloaded: fetch it with `curl` as the README shows, or allow it once under System Settings, Privacy & Security.
+- macOS needs version 11 or newer.
+- Linux needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and newer) and the ALSA library, which desktop systems already have.
+- Ampline was written and used on Windows. The macOS and Linux downloads pass the whole test suite on those systems, but nobody has yet reported hearing them play. If you do, [an issue](https://github.com/fantomc0der/ampline/issues) that says "it plays" is as welcome as one that reports a fault.
 
-The README's "Install" section still describes building from source. It changes with 1.0.0.
+What changed in the move from a desktop window to a terminal, and the known limits, are in [docs/COMPROMISES.md](https://github.com/fantomc0der/ampline/blob/v1.0.0/docs/COMPROMISES.md).
 
-Before you try it:
-
-- Ampline was written and used on Windows. The macOS and Linux programs pass the whole test suite on those systems, but nobody has listened to them yet.
-- The downloads are not signed, so Windows and macOS may warn about the program the first time it runs.
-
-If you run it on macOS or Linux, [an issue](https://github.com/fantomc0der/ampline/issues) that says "it plays" is as welcome as one that reports a fault. If your system warned you, please include its words.
+From this release on the version number makes a promise about your keys, command-line options, settings and saved playlists. It is at the top of the [changelog](https://github.com/fantomc0der/ampline/blob/v1.0.0/CHANGELOG.md).
