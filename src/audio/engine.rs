@@ -926,7 +926,11 @@ mod tests {
             engine.send(Command::Seek(Duration::from_secs(seconds)));
             engine.pull(&mut buffer);
         }
-        thread::sleep(Duration::from_millis(50));
+        // The engine thread sets the position, in its own time.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while engine.shared().position() != Duration::from_secs(3) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(engine.shared().position(), Duration::from_secs(3), "position shows the target while paused");
         engine.send(Command::Resume);
         let audio = pull(&engine, 1_000);
@@ -1218,12 +1222,13 @@ mod tests {
     #[test]
     fn a_following_stream_that_fails_late_still_finishes_playback() {
         // The server takes the connection and hangs up without an answer, after the
-        // track before the stream has been heard to its end.
+        // track before the stream has been heard to its end. It waits long enough for
+        // that to be so on a slow machine too.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let keep = thread::spawn(move || {
             let socket = listener.accept();
-            thread::sleep(Duration::from_millis(400));
+            thread::sleep(Duration::from_millis(2000));
             drop(socket);
         });
         let dir = tempfile::tempdir().unwrap();
