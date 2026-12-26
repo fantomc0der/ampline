@@ -1311,6 +1311,13 @@ mod tests {
         }
     }
 
+    /// How many of the next frames the engine gives hold sound. It asks for a fixed amount,
+    /// whatever the clock says: a new `Pacer` owes nothing yet and would ask for none.
+    fn sounding(player: &Player) -> usize {
+        let mut buffer = [[0.0f32; 2] as Frame; 100];
+        (0..10).map(|_| player.engine().pull(&mut buffer)).sum()
+    }
+
     /// Plays audio until the condition holds.
     fn run(player: &mut Player, what: &str, done: impl Fn(&Player) -> bool) {
         let mut pacer = Pacer::new();
@@ -1391,6 +1398,7 @@ mod tests {
         rig.player.set_spotify(Box::new(spotify.clone()));
         rig.player.play();
         run(&mut rig.player, "the file to start", started);
+        assert!(sounding(&rig.player) > 0, "the file sounds");
 
         // Nothing playable: the list and the playing file stay.
         told(&mut rig, &spotify, Update::Imported { name: "Talks".into(), tracks: Vec::new(), skipped: 4 });
@@ -1414,7 +1422,7 @@ mod tests {
         assert_eq!(player.title(), "1. Artist - Song 1 (3:20)");
         assert_eq!(notices(player), ["Loaded 3 Spotify tracks, left out 2"]);
         assert_eq!(spotify.requests(), [], "loading asks nothing of Spotify and plays nothing");
-        assert_eq!(Pacer::new().pull(player), 0, "the file was stopped");
+        assert_eq!(sounding(player), 0, "the file was stopped");
     }
 
     #[test]
@@ -1465,7 +1473,7 @@ mod tests {
         player.stop();
         player.seek_to(Duration::from_secs(5));
         assert_eq!(spotify.requests(), [], "a stopped player asks nothing");
-        assert_eq!(Pacer::new().pull(player), 0, "the engine made no sound in all this");
+        assert_eq!(sounding(player), 0, "the engine made no sound in all this");
     }
 
     #[test]
@@ -1662,7 +1670,7 @@ mod tests {
         assert_eq!(rig.player.add_locations(vec![more[0].clone(), file.clone(), more[1].clone()], true), 2);
         assert_eq!(notices(&mut rig.player), ["Left out 1 local entry"]);
         assert!(rig.player.spotify_list() && rig.player.remote());
-        assert_eq!(Pacer::new().pull(&rig.player), 0, "the file is silent once a Spotify track is current");
+        assert_eq!(sounding(&rig.player), 0, "the file is silent once a Spotify track is current");
         rig.player.stop();
         rig.player.playlist.clear();
         assert_eq!(rig.player.add_locations(vec![file], false), 1);
