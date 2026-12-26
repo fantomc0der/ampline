@@ -57,7 +57,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Lint
         run: cargo clippy --all-targets --locked --features opus -- -D warnings
+      # Runs when the lint failed too, so one run shows both.
       - name: Test
+        if: ${{ !cancelled() }}
         run: cargo test --locked --features opus
 
   # What `cargo build` gives someone who builds from source.
@@ -81,6 +83,7 @@ jobs:
       - name: Lint
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test
+        if: ${{ !cancelled() }}
         run: cargo test --locked
 
   # The oldest Rust that Cargo.toml promises (rust-version) still compiles it.
@@ -100,15 +103,18 @@ jobs:
           [[ $msrv =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
           rustup set profile minimal
           rustup toolchain install "$msrv" --no-self-update
-          echo "MSRV=$msrv" >> "$GITHUB_ENV"
+          # From here on rustup uses this version and not the one in rust-toolchain.toml.
+          echo "RUSTUP_TOOLCHAIN=$msrv" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check
-        run: cargo "+$MSRV" check --locked --features opus
+        run: rustc --version && cargo check --locked --features opus
 
   # The one required check. `if: always()` matters: without it this job is
   # skipped when a job it needs fails, and a skipped check counts as passed.
+  # A job that is not in `needs` here does not gate anything: add every new
+  # job to the list, and see this job fail once because of it.
   gate:
     name: CI gate
     if: always()
