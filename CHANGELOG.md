@@ -6,6 +6,6 @@ Ampline follows semantic versioning, read from the seat of the person using it. 
 
 The minimum Rust version, the Cargo features and the exact look of the screen are not part of that promise.
 
-## [Unreleased]
+## Unreleased
 
 Nothing has been released yet. The first release will be 1.0.0.
