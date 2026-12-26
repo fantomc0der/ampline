@@ -47,6 +47,8 @@ pub enum Target {
     EqBand(usize),
     /// A playlist row, by playlist index.
     PlaylistRow(usize),
+    /// The playlist's scrollbar: the whole column, thumb and track.
+    PlaylistScrollbar,
     /// A button in the playlist footer, by position.
     PlaylistButton(usize),
     /// A row of the open dialog's list, by list index.

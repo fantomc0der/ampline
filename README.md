@@ -300,6 +300,7 @@ These follow the classic numeric keypad layout.
 | `+12`, `0`, `-12` on the equalizer scale | Set every band to that gain |
 | Playlist row | Click selects, `Ctrl`+click toggles, `Shift`+click selects a range, double click plays |
 | Selected playlist rows | Drag up or down to reorder |
+| Playlist scrollbar | Drag the thumb to scroll. A click on the line above or below it brings the thumb there |
 | Playlist footer buttons | `ADD`, `REM`, `SEL`, `MISC` and `LIST` each open their part of the playlist menu |
 | Any pane | Click gives it the focus |
 | Wheel over the main pane | Volume |
@@ -309,7 +310,7 @@ These follow the classic numeric keypad layout.
 | Dialog rows | Click selects (menu entries run at once), double click activates, the wheel scrolls |
 | Beside an open menu | Click to close it |
 
-A slider stays held until the button is released, even when the pointer leaves it. Some terminals reserve `Shift`+drag for their own text selection; use `--no-mouse` if you would rather keep the terminal's selection everywhere.
+A slider stays held until the button is released, even when the pointer leaves it, and so does the playlist's scrollbar. Some terminals reserve `Shift`+drag for their own text selection; use `--no-mouse` if you would rather keep the terminal's selection everywhere.
 
 ## Settings
 

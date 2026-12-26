@@ -8,6 +8,26 @@ The minimum Rust version, the Cargo features and the exact look of the screen ar
 
 ## Unreleased
 
+## 1.0.1 - 2026-12-26
+
+Fixed:
+
+- The playlist's scrollbar now answers the mouse. Drag its thumb to scroll the list, or click above or below the thumb to bring it to the pointer. Until now it only showed how far the list was scrolled.
+
+Nothing else changes, and nothing looks different. Your settings and saved playlists carry over as they are.
+
+Downloads:
+
+| Computer | File |
+|---|---|
+| Windows 10 or 11 | [ampline-x86_64-pc-windows-msvc.zip](https://github.com/fantomc0der/ampline/releases/download/v1.0.1/ampline-x86_64-pc-windows-msvc.zip) |
+| Mac with Apple silicon (M1 or later) | [ampline-aarch64-apple-darwin.tar.gz](https://github.com/fantomc0der/ampline/releases/download/v1.0.1/ampline-aarch64-apple-darwin.tar.gz) |
+| Mac with an Intel processor | [ampline-x86_64-apple-darwin.tar.gz](https://github.com/fantomc0der/ampline/releases/download/v1.0.1/ampline-x86_64-apple-darwin.tar.gz) |
+| Linux, 64-bit Intel or AMD | [ampline-x86_64-unknown-linux-gnu.tar.gz](https://github.com/fantomc0der/ampline/releases/download/v1.0.1/ampline-x86_64-unknown-linux-gnu.tar.gz) |
+| Linux, 64-bit ARM | [ampline-aarch64-unknown-linux-gnu.tar.gz](https://github.com/fantomc0der/ampline/releases/download/v1.0.1/ampline-aarch64-unknown-linux-gnu.tar.gz) |
+
+Unpack the file and run `ampline`. What each system needs, and what to do when Windows or macOS holds back an unsigned download, is as for 1.0.0 and is in the [README](https://github.com/fantomc0der/ampline/blob/v1.0.1/README.md#install).
+
 ## 1.0.0 - 2026-12-26
 
 The first release. Ampline is a classic-style music player for the terminal, in the manner of the late-90s desktop players: single-key transport controls, a playlist editor, a 10-band equalizer, a spectrum analyzer and an oscilloscope.
