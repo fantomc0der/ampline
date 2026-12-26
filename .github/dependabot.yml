@@ -1,8 +1,15 @@
 # Dependency updates, opened as pull requests on Monday mornings.
 #
 # Minor and patch updates of one kind arrive together in one pull request;
-# a major update arrives alone. Nothing here merges itself: an update to a
-# crate changes code that ends up in the release, so each one is read first.
+# a major update arrives alone, and so does a new minor version of a crate
+# below 1.0, which Cargo treats as a breaking change.
+#
+# An update that Cargo calls compatible merges itself once everything that
+# ran on it has passed, the release dry run included. Every other update
+# waits for a person: it changes code that ends up in the release, so it is
+# read first. .github/workflows/dependabot-auto-merge.yml decides which is
+# which, and docs/DEVELOPMENT.md, "Dependency updates", says what follows.
+#
 # The cooldown keeps a version that was published days ago from being
 # proposed before anyone has had time to find a problem in it. Security
 # updates do not wait for it.

@@ -1,0 +1,534 @@
+name: Dependabot Auto-Merge
+
+# GitHub blocks `pull_request_target` on public repositories by default, and a
+# `pull_request` run started by Dependabot gets no repository secrets, so this
+# workflow cannot act on a Dependabot pull request from the pull request's own
+# event. It sweeps every open Dependabot pull request instead: after a CI or
+# Release run on one of their branches, on a push to main, and once a day,
+# which only ever run the default branch's copy of this file, and on a manual
+# dispatch, which takes write access.
+#
+# The sweep merges a pull request itself, and never enables auto-merge. Auto-
+# merge waits only for the checks main requires, and main requires one: the
+# job `CI gate`. The dry run of the Release workflow, which builds, packages
+# and tests all five downloads for a pull request that touches the build,
+# cannot be required, because it has a path filter, and it takes longer than
+# the gate does. Auto-merge would land a crate update before that dry run had
+# finished. So a pull request is merged here only when it is up to date with
+# main and everything that ran on its head has finished and passed.
+#
+# The same sweep keeps the pull request that the Dependency Maintenance
+# workflow (dependabot-fix.yml) opens up to date with main. It never merges
+# that one: a person reads it first.
+#
+# The event payload decides only whether the sweep runs. Every pull request is
+# read back from the API, and nothing from a pull request is checked out or
+# executed.
+on:
+  workflow_run:
+    # The `name:` of ci.yml and of release.yml.
+    workflows: [CI, Release]
+    types: [completed]
+  push:
+    branches:
+      - main
+  schedule:
+    - cron: "11 14 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Report what the sweep would do without doing it
+        type: boolean
+        default: false
+
+# Sweeps are idempotent, so a queued one can stand in for any that arrive
+# while another is running. A dry run changes nothing, so it queues apart and
+# never takes the place of a sweep that would. Neither does a run the job
+# condition below skips: it gets a group of its own. The two conditions are
+# the same test, so change them together.
+concurrency:
+  group: >-
+    dependabot-auto-merge${{
+      inputs.dry_run && '-dry-run' ||
+      (github.event_name == 'workflow_run' && !(
+        github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        startsWith(github.event.workflow_run.head_branch, 'dependabot/')
+      ) && format('-skipped-{0}', github.run_id)) || '' }}
+  cancel-in-progress: false
+
+# Every call below uses PR_AUTOMATION_PAT. A merge or branch update made with
+# the workflow token would not start CI on the commit it creates.
+permissions: {}
+
+jobs:
+  sweep:
+    # CI and Release finish on every pull request and every push to main, but
+    # only a run on a Dependabot branch of this repository can change what the
+    # sweep finds: Dependabot opened or pushed the pull request, or the checks
+    # finished on a branch the sweep updated. Those last runs belong to the
+    # owner of PR_AUTOMATION_PAT, so the branch is tested and not the actor.
+    # A maintenance pull request is only ever updated, and falls behind only
+    # when main moves, which the push trigger covers. The daily run catches
+    # one that opened already behind.
+    if: |
+      github.event_name != 'workflow_run' || (
+        github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        startsWith(github.event.workflow_run.head_branch, 'dependabot/')
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Merge finished dependency pull requests and update stale ones
+        env:
+          GH_TOKEN: ${{ secrets.PR_AUTOMATION_PAT }}
+          REPO: ${{ github.repository }}
+          # The branch prefix dependabot-fix.yml gives its pull request, so
+          # change it in both workflows together.
+          MAINTENANCE_PREFIX: dependency-maintenance/scheduled-
+          # The `name:` of ci.yml, which runs on every pull request, and the
+          # job in it that main requires.
+          CI_WORKFLOW: CI
+          GATE_CHECK: CI gate
+          # The `name:` of release.yml and the `paths` of its pull request
+          # trigger, as one expression: a pull request that changes a file
+          # this matches gets the dry run. Change it with that list. A dry
+          # run that exists must pass whatever this says. This only tells the
+          # sweep to wait for one that has not started yet.
+          RELEASE_WORKFLOW: Release
+          RELEASE_PATHS: '^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|\.cargo/.*|\.github/workflows/release\.yml|\.github/scripts/.*)$'
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+        run: |
+          set -euo pipefail
+          # A function called in `$(...)` stops at its first failed command
+          # too, so a read that fails is never taken for an empty answer.
+          shopt -s inherit_errexit
+
+          act() {
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "dry run: $*"
+            else
+              "$@"
+            fi
+          }
+
+          note=""
+          if [ "$DRY_RUN" = "true" ]; then
+            note="Dry run, nothing changed: "
+          fi
+
+          # main requires branches to be up to date, so each merge leaves the
+          # other open pull requests unable to merge until main is merged into
+          # them, whatever the state of their checks. The update is pinned to
+          # the head that was just checked.
+          bring_up_to_date() {
+            local pr=$1 sha=$2 behind=$3 advice=$4 state
+
+            if [ "$behind" -eq 0 ]; then
+              echo "#$pr: up to date with main."
+              return 0
+            fi
+            if act gh api -X PUT "repos/$REPO/pulls/$pr/update-branch" \
+              -f expected_head_sha="$sha" --silent; then
+              echo "::notice::${note}Updated #$pr, which was $behind commit(s) behind main."
+            elif state=$(gh api "repos/$REPO/pulls/$pr" --jq '.state') && [ "$state" != "open" ]; then
+              # A pull request that is no longer open needs nothing.
+              echo "#$pr: merged or closed while it was being swept."
+            else
+              echo "::error::Could not update #$pr with main. It may conflict; $advice"
+              return 1
+            fi
+          }
+
+          # Succeeds when Cargo would take the second version in place of the
+          # first without being asked: the leftmost part that is not zero is
+          # the same in both. Below 1.0 that is the minor version, and below
+          # 0.1 every version stands alone.
+          compatible() {
+            local version='^v?([0-9]+)(\.([0-9]+))?(\.([0-9]+))?$' major minor
+
+            [[ $1 =~ $version ]] || return 1
+            major=$((10#${BASH_REMATCH[1]})) minor=$((10#${BASH_REMATCH[3]:-0}))
+            [[ $2 =~ $version ]] || return 1
+            if [ "$major" -gt 0 ]; then
+              [ "$((10#${BASH_REMATCH[1]}))" -eq "$major" ]
+            elif [ "$minor" -gt 0 ]; then
+              [ "$((10#${BASH_REMATCH[1]}))" -eq 0 ] && [ "$((10#${BASH_REMATCH[3]:-0}))" -eq "$minor" ]
+            else
+              return 1
+            fi
+          }
+
+          # Prints why the updates in Dependabot's commit messages are not all
+          # ones Cargo calls compatible, and nothing when they are.
+          #
+          # Dependabot lists each dependency it updates as a `- dependency-name:`
+          # entry with a `dependency-version:` and an `update-type:`, and it
+          # names the type by plain semantic versioning: 0.3 to 0.4 is "minor"
+          # and 0.0.3 to 0.0.4 is "patch". For Cargo both are breaking. So a
+          # minor update counts only from 1.0 on, and a patch update only from
+          # 0.1 on. An entry with no type (an indirect dependency gets none)
+          # or no version is not assumed to be safe.
+          #
+          # The recorded version is not always the one the pull request sets,
+          # so every "from X to Y" Dependabot wrote is held to the same rule.
+          # The rule is the same for crates, actions and the Rust toolchain.
+          not_compatible() {
+            local messages=$1 entries name version type pairs old new
+            local plain='^v?([0-9]+)(\.([0-9]+))?(\.[0-9]+)?$'
+
+            entries=$(awk '
+              function value(line) {
+                sub(/^[^:]*:[ \t]*/, "", line)
+                gsub(/^["\047]|["\047]?[ \t\r]*$/, "", line)
+                return line
+              }
+              function entry() {
+                if (name != "") print name "\t" (version == "" ? "-" : version) "\t" (type == "" ? "-" : type)
+                name = ""; version = ""; type = ""
+              }
+              /^[ \t]*-[ \t]+dependency-name:/ { entry(); name = value($0); next }
+              name != "" && /^[ \t]+dependency-version:/ { version = value($0); next }
+              name != "" && /^[ \t]+update-type:/ { type = value($0); next }
+              /^[^ \t]/ { entry() }
+              END { entry() }' <<<"$messages")
+            if [ -z "$entries" ]; then
+              echo "Dependabot's commits list no dependency"
+              return 0
+            fi
+            while IFS=$'\t' read -r name version type; do
+              case "$type" in
+                version-update:semver-patch | version-update:semver-minor) ;;
+                -)
+                  echo "Dependabot recorded no update type for $name"
+                  return 0
+                  ;;
+                *)
+                  echo "$name is a ${type#version-update:semver-} update"
+                  return 0
+                  ;;
+              esac
+              if ! [[ $version =~ $plain ]]; then
+                echo "Dependabot recorded no plain version for $name"
+                return 0
+              fi
+              if [ "$((10#${BASH_REMATCH[1]}))" -gt 0 ]; then
+                continue
+              fi
+              if [ "$type" = "version-update:semver-minor" ]; then
+                echo "$name goes to $version, and below 1.0 Cargo treats a new minor version as a breaking change"
+                return 0
+              fi
+              if [ "$((10#${BASH_REMATCH[3]:-0}))" -eq 0 ]; then
+                echo "$name goes to $version, and below 0.1 Cargo treats every new version as a breaking change"
+                return 0
+              fi
+            done <<<"$entries"
+
+            pairs=$(grep -oE ' from [^[:space:]]+ to [^[:space:]]+' <<<"$messages" || true)
+            if [ -z "$pairs" ]; then
+              echo "Dependabot's commits name no versions"
+              return 0
+            fi
+            while read -r _ old _ new; do
+              # A sentence ends in a full stop, a version does not.
+              new=${new%.}
+              if ! compatible "$old" "$new"; then
+                echo "$old to $new is not an update Cargo calls compatible"
+                return 0
+              fi
+            done <<<"$pairs"
+          }
+
+          # Prints "<passed|failed|running|missing> <name>" for everything
+          # that ran, or has yet to start, on the head of a pull request.
+          #
+          # Checks alone cannot say that a workflow has finished: a job that
+          # waits for another has no check until it is its turn, so between
+          # two jobs every check there is can be green. The workflow runs can,
+          # and they also show a run that broke off before it had any job.
+          head_report() {
+            local pr=$1 sha=$2 files expected runs workflow
+
+            files=$(gh api --paginate "repos/$REPO/pulls/$pr/files?per_page=100" --jq '.[].filename')
+            expected=$CI_WORKFLOW
+            if grep -qE "$RELEASE_PATHS" <<<"$files"; then
+              expected+=$'\n'$RELEASE_WORKFLOW
+            fi
+
+            # The newest run of each workflow counts: an earlier one on the
+            # same commit was cancelled or run again.
+            runs=$(gh api --paginate "repos/$REPO/actions/runs?head_sha=$sha&per_page=100" \
+              --jq '.workflow_runs[] | {name, workflow_id, run_number, status, conclusion}' \
+              | jq -s 'group_by(.workflow_id) | map(max_by(.run_number))')
+            while IFS= read -r workflow; do
+              if [ "$(jq --arg name "$workflow" 'any(.[]; .name == $name)' <<<"$runs")" != "true" ]; then
+                echo "missing the $workflow workflow"
+              fi
+            done <<<"$expected"
+            jq -r '.[] | (
+              if .status != "completed" then "running"
+              elif .conclusion | IN("success", "neutral", "skipped") then "passed"
+              else "failed" end) + " the \(.name) workflow"' <<<"$runs"
+
+            # Every check and status on the commit, whoever reported it. A
+            # check that has not started is newer than one that has.
+            gh api graphql --paginate -f owner="${REPO%/*}" -f name="${REPO#*/}" -f oid="$sha" -f query='
+              query($owner: String!, $name: String!, $oid: GitObjectID!, $endCursor: String) {
+                repository(owner: $owner, name: $name) {
+                  object(oid: $oid) {
+                    ... on Commit {
+                      statusCheckRollup {
+                        contexts(first: 100, after: $endCursor) {
+                          pageInfo {
+                            hasNextPage
+                            endCursor
+                          }
+                          nodes {
+                            __typename
+                            ... on CheckRun {
+                              name
+                              status
+                              conclusion
+                              startedAt
+                            }
+                            ... on StatusContext {
+                              context
+                              state
+                              createdAt
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }' --jq '
+              .data.repository.object.statusCheckRollup.contexts.nodes[]?
+                | if .__typename == "CheckRun" then {
+                    name,
+                    at: (.startedAt // "9"),
+                    state: (
+                      if .status != "COMPLETED" then "running"
+                      elif .conclusion | IN("SUCCESS", "NEUTRAL", "SKIPPED") then "passed"
+                      else "failed" end)
+                  } else {
+                    name: .context,
+                    at: (.createdAt // "9"),
+                    state: (
+                      if .state == "SUCCESS" then "passed"
+                      elif .state | IN("PENDING", "EXPECTED") then "running"
+                      else "failed" end)
+                  } end' \
+              | jq -rs 'group_by(.name) | map(max_by(.at)) | .[] | "\(.state) \(.name)"'
+          }
+
+          # Joins the names a report gives for one state.
+          named() {
+            sed -n "s/^$1 //p" <<<"$2" | paste -sd, - | sed 's/,/, /g'
+          }
+
+          sweep_pr() {
+            local pr=$1 info sha ours commits current foreign messages reason
+            local behind report waiting title body state
+
+            info=$(gh api "repos/$REPO/pulls/$pr")
+            sha=$(jq -r '.head.sha' <<<"$info")
+
+            ours=$(jq -r --arg repo "$REPO" '
+              .state == "open" and .draft == false and .base.ref == "main"
+              and .user.login == "dependabot[bot]" and .user.type == "Bot"
+              and .head.repo.full_name == $repo' <<<"$info")
+            if [ "$ours" != "true" ]; then
+              echo "#$pr: skipped, not an open Dependabot pull request from this repository."
+              return 0
+            fi
+
+            # Two kinds of commit are expected: Dependabot's own, which GitHub
+            # signs, and the merges of main that GitHub creates when this sweep
+            # or the Update branch button brings the branch up to date. Anything
+            # pushed from a clone means the pull request is no longer only what
+            # Dependabot proposed, so it is left for a person.
+            commits=$(gh api --paginate "repos/$REPO/pulls/$pr/commits" --jq '.[] | {
+              sha,
+              parents: [.parents[].sha],
+              verified: .commit.verification.verified,
+              dependabot: (.author.login == "dependabot[bot]"),
+              update: ((.parents | length) == 2 and .committer.login == "web-flow"),
+              message: .commit.message
+            }' | jq -s .)
+            # The head read above must still be the tip: listed, and not the
+            # parent of anything pushed since.
+            current=$(jq --arg sha "$sha" '
+              any(.[]; .sha == $sha) and (any(.[]; .parents | index($sha)) | not)' <<<"$commits")
+            if [ "$current" != "true" ]; then
+              echo "#$pr: skipped, its head moved while it was being read."
+              return 0
+            fi
+            foreign=$(jq '[.[] | select(.verified != true or (.dependabot or .update | not))] | length' <<<"$commits")
+            if [ "$foreign" -ne 0 ]; then
+              echo "#$pr: left for a person, it carries commits that are neither Dependabot's nor a GitHub merge of main."
+              return 0
+            fi
+
+            messages=$(jq -r '.[] | select(.dependabot) | .message' <<<"$commits")
+            reason=$(not_compatible "$messages")
+            if [ -n "$reason" ]; then
+              echo "#$pr: left for a person, $reason."
+              return 0
+            fi
+
+            # Dependabot rebases a conflicting pull request while the branch is
+            # only its own commits. Once the branch carries a merge of main,
+            # which the update below gives every branch that falls behind, it
+            # leaves the branch alone, and nothing here can resolve a conflict.
+            if [ "$(jq -r '.mergeable == false' <<<"$info")" = "true" ]; then
+              if [ "$(jq 'any(.[]; .update)' <<<"$commits")" = "true" ]; then
+                echo "::error::#$pr conflicts with main and Dependabot no longer rebases it. Comment \`@dependabot recreate\` on it to have it rebuilt."
+                return 1
+              fi
+              echo "#$pr: conflicts with main, waiting for Dependabot to rebase it."
+              return 0
+            fi
+
+            # Dependabot only rebases on its weekly run or on a conflict, and
+            # does not reliably answer `@dependabot rebase`, so the branch is
+            # updated here. The checks then run on the new head, and the sweep
+            # that follows them decides. A lock file that merges cleanly but
+            # wrongly fails `cargo test --locked` in CI.
+            behind=$(gh api "repos/$REPO/compare/main...$sha" --jq '.behind_by')
+            if [ "$behind" -ne 0 ]; then
+              bring_up_to_date "$pr" "$sha" "$behind" \
+                "Dependabot rebases a conflicting pull request it still owns, and \`@dependabot recreate\` rebuilds one it does not."
+              return
+            fi
+
+            # Something still running can be a failed job that was started
+            # again, so waiting is reported before failing.
+            report=$(head_report "$pr" "$sha")
+            waiting=$(named missing "$report")
+            if [ -n "$waiting" ]; then
+              echo "#$pr: up to date with main, $waiting has not started on ${sha:0:7} yet."
+              return 0
+            fi
+            waiting=$(named running "$report")
+            if [ -n "$waiting" ]; then
+              echo "#$pr: up to date with main, still running on ${sha:0:7}: $waiting."
+              return 0
+            fi
+            if grep -q '^failed ' <<<"$report"; then
+              echo "::warning::#$pr: left for a person, on ${sha:0:7}, which already has all of main, these failed: $(named failed "$report"). Run the failed job again, or fix or close the pull request."
+              return 0
+            fi
+            if ! grep -qxF "passed $GATE_CHECK" <<<"$report"; then
+              echo "#$pr: up to date with main, $GATE_CHECK has not reported on ${sha:0:7} yet."
+              return 0
+            fi
+
+            # The squashed commit carries Dependabot's own commit message. The
+            # default would be the pull request's description, which quotes
+            # commit titles from the dependency's repository, and a "[skip ci]"
+            # among them would stop the workflows on main for this push.
+            title=$(jq -r '.title' <<<"$info")
+            body=$(jq -r '[.[] | select(.dependabot) | .message | sub("^[^\n]*\n*"; "")] | join("\n\n")' <<<"$commits")
+            if grep -qiE '\[(skip ci|ci skip|no ci|skip actions|actions skip)\]|^skip-checks: *true' <<<"$title"$'\n'"$body"; then
+              echo "::warning::#$pr: left for a person, its commit message would stop the workflows on main. Merge it with a message that does not."
+              return 0
+            fi
+
+            # Pinned to the head that was just checked. The ruleset on main
+            # still has the last word: it refuses a branch that fell behind
+            # since, or a required check that is not green.
+            if act gh api -X PUT "repos/$REPO/pulls/$pr/merge" -f merge_method=squash \
+              -f sha="$sha" -f commit_message="$body" --silent; then
+              echo "::notice::${note}Merged #$pr: up to date with main, and everything that ran on ${sha:0:7} passed."
+            elif state=$(gh api "repos/$REPO/pulls/$pr" --jq '.state') && [ "$state" != "open" ]; then
+              echo "#$pr: merged or closed while it was being swept."
+            elif behind=$(gh api "repos/$REPO/compare/main...$sha" --jq '.behind_by') && [ "$behind" -ne 0 ]; then
+              echo "#$pr: main moved while it was being swept, the next sweep updates it."
+            else
+              echo "::error::Could not merge #$pr, which is up to date with main and green on ${sha:0:7}."
+              return 1
+            fi
+          }
+
+          # The Dependency Maintenance workflow opens its pull request as the
+          # owner of PR_AUTOMATION_PAT. The sweep never merges one, whatever
+          # its checks say: it only merges main into it, so that the owner who
+          # reads it finds it ready to merge. One is known by three things:
+          # its branch has the prefix, the branch is in this repository, and
+          # that account opened it. Merging main into it changes nothing its
+          # owner wrote, so nothing more is asked for. A draft is left alone,
+          # which is how its owner keeps the sweep off one. Its commit is
+          # pushed from a runner and is unsigned, so the commit rule above
+          # does not apply.
+          sweep_maintenance_pr() {
+            local pr=$1 info sha ours behind
+
+            info=$(gh api "repos/$REPO/pulls/$pr")
+            sha=$(jq -r '.head.sha' <<<"$info")
+
+            ours=$(jq -r --arg repo "$REPO" --arg me "$me" --arg prefix "$MAINTENANCE_PREFIX" '
+              .state == "open" and .draft == false and .base.ref == "main"
+              and .user.login == $me and .head.repo.full_name == $repo
+              and (.head.ref | startswith($prefix))' <<<"$info")
+            if [ "$ours" != "true" ]; then
+              echo "#$pr: skipped, not an open maintenance pull request that $me opened from this repository."
+              return 0
+            fi
+
+            behind=$(gh api "repos/$REPO/compare/main...$sha" --jq '.behind_by')
+            bring_up_to_date "$pr" "$sha" "$behind" \
+              "closing it lets the next Dependency Maintenance run rebuild it from current main."
+          }
+
+          # A pull request that cannot be read or changed must not stop the
+          # sweep of the others. Bash ignores errexit inside `if` and `||`, so
+          # the subshell runs as a plain command with errexit back on.
+          failed=0
+          sweep_each() {
+            local sweep=$1 pr status
+            shift
+
+            for pr in "$@"; do
+              set +e
+              (
+                set -e
+                "$sweep" "$pr"
+              )
+              status=$?
+              set -e
+              if [ "$status" -ne 0 ]; then
+                echo "::error::The sweep of #$pr failed, the other pull requests were still swept."
+                failed=1
+              fi
+            done
+          }
+
+          prs=$(gh pr list --repo "$REPO" --app dependabot --state open --base main \
+            --limit 100 --json number --jq '.[].number')
+          maintenance=$(gh api --paginate "repos/$REPO/pulls?state=open&base=main&per_page=100" \
+            | jq -r --arg prefix "$MAINTENANCE_PREFIX" \
+              '.[] | select(.head.ref | startswith($prefix)) | .number')
+
+          if [ -z "$prs" ]; then
+            echo "No open Dependabot pull requests."
+          else
+            # shellcheck disable=SC2086
+            sweep_each sweep_pr $prs
+          fi
+
+          # The account is read on every sweep, so a token that cannot answer
+          # is noticed before a maintenance pull request depends on it.
+          if ! me=$(gh api user --jq '.login') || [ -z "$me" ]; then
+            echo "::error::Could not read which account PR_AUTOMATION_PAT belongs to, so maintenance pull requests were not swept."
+            failed=1
+          elif [ -z "$maintenance" ]; then
+            echo "No open maintenance pull requests."
+          else
+            # shellcheck disable=SC2086
+            sweep_each sweep_maintenance_pr $maintenance
+          fi
+
+          exit "$failed"
