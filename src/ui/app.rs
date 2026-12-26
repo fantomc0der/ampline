@@ -2288,7 +2288,10 @@ mod tests {
         rig.run_until_audible();
         rig.press(KeyCode::Char('i'));
         let info = rig.text(100, 40);
-        assert!(info.contains("12.wav") && info.contains("Length") && info.contains("Codec"), "{info}");
+        // The location is not looked for by its file name: the temporary folder can have a path
+        // too long to show whole (it does on macOS), and the name is the part that gets cut.
+        assert!(info.lines().any(|line| line.contains("Entry") && line.contains(": 12")), "{info}");
+        assert!(info.contains("Location") && info.contains("Length") && info.contains("Codec"), "{info}");
         rig.press(KeyCode::Esc);
 
         // Pasted text goes to the dialog's field and not to the playlist.
