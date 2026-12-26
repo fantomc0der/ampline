@@ -297,3 +297,9 @@ The tests need no sound device: they pull audio by hand or use the silent output
 - [docs/COMPROMISES.md](docs/COMPROMISES.md): what changed or was left out compared with a classic desktop player
 - [docs/research/player-behavior.md](docs/research/player-behavior.md): the classic player behavior this project follows
 - [docs/research/stack.md](docs/research/stack.md): why Rust, and which crates
+- [CHANGELOG.md](CHANGELOG.md): what changed in each release, and what a version number promises
+- [SECURITY.md](SECURITY.md): how to report a security problem, and what the program reaches on the network
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "A classic-style music player for the terminal"
 license = "MIT"
+repository = "https://github.com/fantomc0der/ampline"
 rust-version = "1.89"
 
 [dependencies]
