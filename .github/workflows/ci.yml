@@ -1,0 +1,131 @@
+# Checks every pull request and every push to main.
+#
+# The ruleset for main requires one check from this file: the job named
+# "CI gate". It needs every other job and always reports, so the jobs it
+# watches can be renamed, added or removed without touching the ruleset.
+# Two things keep that true:
+#
+# - This workflow has no path filter. A required check that a filter skips
+#   never reports, and the pull request waits for it forever.
+# - No job in any other workflow may be named "CI gate".
+#
+# The Rust version comes from rust-toolchain.toml. Actions are pinned to a
+# commit, with the version in a comment for Dependabot to keep current.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # What the downloads are built with: Opus decoding on, on each system.
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the ALSA headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - name: Install the Rust toolchain
+        run: rustup set profile minimal && rustup toolchain install --no-self-update && rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Lint
+        run: cargo clippy --all-targets --locked --features opus -- -D warnings
+      # Runs when the lint failed too, so one run shows both.
+      - name: Test
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --features opus --no-fail-fast
+
+  # What `cargo build` gives someone who builds from source.
+  default-features:
+    name: Default features
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the ALSA headers
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - name: Install the Rust toolchain
+        run: rustup set profile minimal && rustup toolchain install --no-self-update && rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build
+        run: cargo build --locked
+      - name: Lint
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Test
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --no-fail-fast
+
+  # The oldest Rust that Cargo.toml promises (rust-version) still compiles it.
+  msrv:
+    name: MSRV
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the ALSA headers
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - name: Install the oldest supported Rust
+        run: |
+          msrv=$(sed -n 's/^rust-version *= *"\(.*\)"/\1/p' Cargo.toml)
+          [[ $msrv =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          rustup set profile minimal
+          rustup toolchain install "$msrv" --no-self-update
+          # From here on rustup uses this version and not the one in rust-toolchain.toml.
+          echo "RUSTUP_TOOLCHAIN=$msrv" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Check
+        run: rustc --version && cargo check --locked --features opus
+
+  # The one required check. `if: always()` matters: without it this job is
+  # skipped when a job it needs fails, and a skipped check counts as passed.
+  # A job that is not in `needs` here does not gate anything: add every new
+  # job to the list, and see this job fail once because of it.
+  gate:
+    name: CI gate
+    if: always()
+    needs: [test, default-features, msrv]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every job succeeded
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "$RESULTS"
+          echo "$RESULTS" | jq -e 'all(. == "success")'

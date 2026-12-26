@@ -301,9 +301,9 @@ mod tests {
         let mut b = Block::empty(epoch, track, start);
         b.len = len as u16;
         b.last = last;
-        for i in 0..len {
+        for (i, frame) in b.data.iter_mut().enumerate().take(len) {
             let v = (start + i as u64) as f32 / 1e6;
-            b.data[i] = [v, v];
+            *frame = [v, v];
         }
         b
     }

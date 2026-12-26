@@ -1459,7 +1459,10 @@ mod tests {
         );
         p.set_shuffle(true);
         p.set_current(Some(100));
-        let limit = Duration::from_secs(1);
+        // Generous on purpose: each step takes a fraction of a second, and many times that when
+        // the other tests share a core with it. A step that grew with the square of the list
+        // would take minutes.
+        let limit = Duration::from_secs(5);
         for key in [SortKey::Title, SortKey::FileName, SortKey::Path] {
             p.randomize();
             let start = Instant::now();

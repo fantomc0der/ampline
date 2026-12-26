@@ -1,0 +1,10 @@
+# The one Rust version that builds, lints and tests this project: on your
+# machine, in CI and for the release. rustup installs it the first time
+# cargo runs here. Dependabot proposes each new stable release as a pull
+# request, so a new lint arrives as a change to review and never as a
+# surprise. The oldest Rust that still compiles the project is `rust-version`
+# in Cargo.toml, which CI checks separately.
+
+[toolchain]
+channel = "1.99.1"
+components = ["clippy"]

@@ -1492,7 +1492,7 @@ mod tests {
         while player.playlist.entries().iter().any(|e| e.duration.is_none()) {
             player.tick();
             assert!(begun.elapsed() < Duration::from_secs(10), "tags were never read");
-            std::thread::yield_now();
+            std::thread::sleep(Duration::from_millis(1));
         }
         let app = App::new(player, config.path().to_path_buf());
         Rig { app, music, _config: config, t: Instant::now() }
@@ -1562,8 +1562,14 @@ mod tests {
             self.click(area.x, area.y);
         }
 
-        /// Plays audio faster than real time until the condition holds.
+        /// Plays audio at up to 25 times real time until the condition holds.
+        ///
+        /// It sleeps between pulls and never makes up for lost time, for the reason given at
+        /// `Pacer` in the player's tests: the engine works on its own thread, and on a busy
+        /// machine the audio must not run ahead of it.
         fn run(&mut self, what: &str, done: impl Fn(&App) -> bool) {
+            /// The most audio pulled at once: what is due for 2 ms.
+            const BURST: u64 = RATE as u64 * 25 / 500;
             let begun = Instant::now();
             let mut pulled = 0u64;
             let mut buffer = [[0.0f32; 2] as Frame; 100];
@@ -1573,11 +1579,12 @@ mod tests {
                     return;
                 }
                 let due = (begun.elapsed().as_secs_f64() * RATE as f64 * 25.0) as u64;
+                pulled = pulled.max(due.saturating_sub(BURST));
                 while pulled < due {
                     self.app.player.engine().pull(&mut buffer);
                     pulled += buffer.len() as u64;
                 }
-                std::thread::yield_now();
+                std::thread::sleep(Duration::from_millis(1));
                 assert!(begun.elapsed() < Duration::from_secs(20), "timed out waiting for: {what}");
             }
         }
@@ -2288,7 +2295,10 @@ mod tests {
         rig.run_until_audible();
         rig.press(KeyCode::Char('i'));
         let info = rig.text(100, 40);
-        assert!(info.contains("12.wav") && info.contains("Length") && info.contains("Codec"), "{info}");
+        // The location is not looked for by its file name: the temporary folder can have a path
+        // too long to show whole (it does on macOS), and the name is the part that gets cut.
+        assert!(info.lines().any(|line| line.contains("Entry") && line.contains(": 12")), "{info}");
+        assert!(info.contains("Location") && info.contains("Length") && info.contains("Codec"), "{info}");
         rig.press(KeyCode::Esc);
 
         // Pasted text goes to the dialog's field and not to the playlist.

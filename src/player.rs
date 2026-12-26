@@ -1275,7 +1275,17 @@ mod tests {
         Location::File(path)
     }
 
-    /// Pulls audio at [`SPEED`] times real time, like a very fast sound card.
+    /// The most audio one call to [`Pacer::pull`] takes: what is due for 2 ms.
+    const BURST: u64 = (RATE as f64 * SPEED / 500.0) as u64;
+
+    /// Pulls audio at up to [`SPEED`] times real time, like a very fast sound card.
+    ///
+    /// The engine and the reader work on their own threads, and a test only sees what they did
+    /// when it next looks. On a machine with few cores and many tests running, a thread can
+    /// wait tens of milliseconds for its turn, and at this speed that is a second of audio. So
+    /// the pacer sleeps between calls, which leaves the cores to those threads, and it never
+    /// makes up for lost time: after a wait it pulls one burst and forgets the rest. Under load
+    /// the audio then runs slower and no test sees it jump ahead.
     struct Pacer {
         begun: Instant,
         pulled: u64,
@@ -1289,13 +1299,14 @@ mod tests {
         /// Pulls the audio that is due and returns how many frames held sound.
         fn pull(&mut self, player: &Player) -> usize {
             let due = (self.begun.elapsed().as_secs_f64() * RATE as f64 * SPEED) as u64;
+            self.pulled = self.pulled.max(due.saturating_sub(BURST));
             let mut buffer = [[0.0f32; 2] as Frame; 100];
             let mut sounded = 0;
             while self.pulled < due {
                 sounded += player.engine().pull(&mut buffer);
                 self.pulled += buffer.len() as u64;
             }
-            thread::yield_now();
+            thread::sleep(Duration::from_millis(1));
             sounded
         }
     }
@@ -2147,7 +2158,7 @@ mod tests {
         std::fs::write(&bad, "not audio").unwrap();
         let missing = Location::File(dir.path().join("missing.wav"));
         p.add_locations(
-            vec![track(dir.path(), "a.wav", 4_000), Location::File(bad), missing, track(dir.path(), "d.wav", 4_000)],
+            vec![track(dir.path(), "a.wav", 4_000), Location::File(bad), missing, track(dir.path(), "d.wav", TRACK)],
             false,
         );
         p.play();
@@ -2310,6 +2321,7 @@ mod tests {
         }
         let (config, note) = Config::load(config_dir.path());
         assert_eq!(note, crate::config::LoadNote::Loaded);
+        assert!((7.0..7.5).contains(&config.position_secs), "{}", config.position_secs);
         let (engine, events) = Engine::start(OutputKind::Manual { sample_rate: RATE }).unwrap();
         let mut p = Player::new(engine, events, config);
         p.restore_session(config_dir.path());
@@ -2335,7 +2347,8 @@ mod tests {
         p.play();
         run(&mut p, "audible", started);
         let position = p.position();
-        assert!(position >= Duration::from_secs(7) && position < Duration::from_secs(8), "{position:?}");
+        // Audio keeps playing, 25 times faster than real, until the test sees that it started.
+        assert!(position >= Duration::from_secs(7) && position < Duration::from_secs(10), "{position:?}");
         p.play();
         assert_eq!(p.position(), Duration::ZERO);
     }

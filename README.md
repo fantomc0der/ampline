@@ -24,7 +24,7 @@ Ampline is an original program with its own name, look and themes. It is not aff
 
 ## Install
 
-Requires Rust 1.89 or newer.
+Requires Rust 1.89 or newer. If you have rustup, `cargo` uses the version that `rust-toolchain.toml` names and downloads it the first time.
 
 ```sh
 cargo install --path .
