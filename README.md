@@ -8,7 +8,7 @@ Ampline is an original program with its own name, look and themes. It is not aff
 
 ## Features
 
-- Plays MP3, MP2, FLAC, Ogg Vorbis, WAV, AIFF, AAC (LC) and ALAC, in `.m4a`/`.mp4` too. Opus is an optional build feature.
+- Plays MP3, MP2, FLAC, Ogg Vorbis, WAV, AIFF, AAC (LC) and ALAC, in `.m4a`/`.mp4` too. The downloads also play Opus; a build from source adds it with a feature.
 - Gapless track changes, seeking, pause, stop with fade-out, stop after the current track.
 - Playlist editor: add files, folders and addresses, multi-selection, move, sort, reverse, randomize, remove duplicates and missing files, a play queue, jump to file by typing.
 - Reads and writes `.m3u`, `.m3u8` and `.pls` playlists.
@@ -24,13 +24,55 @@ Ampline is an original program with its own name, look and themes. It is not aff
 
 ## Install
 
+Download the file for your computer, unpack it, and run `ampline`. There is nothing else to install.
+
+| Computer | File |
+|---|---|
+| Windows 10 or 11 | [ampline-x86_64-pc-windows-msvc.zip](https://github.com/fantomc0der/ampline/releases/latest/download/ampline-x86_64-pc-windows-msvc.zip) |
+| Mac with Apple silicon (M1 or later) | [ampline-aarch64-apple-darwin.tar.gz](https://github.com/fantomc0der/ampline/releases/latest/download/ampline-aarch64-apple-darwin.tar.gz) |
+| Mac with an Intel processor | [ampline-x86_64-apple-darwin.tar.gz](https://github.com/fantomc0der/ampline/releases/latest/download/ampline-x86_64-apple-darwin.tar.gz) |
+| Linux, 64-bit Intel or AMD | [ampline-x86_64-unknown-linux-gnu.tar.gz](https://github.com/fantomc0der/ampline/releases/latest/download/ampline-x86_64-unknown-linux-gnu.tar.gz) |
+| Linux, 64-bit ARM | [ampline-aarch64-unknown-linux-gnu.tar.gz](https://github.com/fantomc0der/ampline/releases/latest/download/ampline-aarch64-unknown-linux-gnu.tar.gz) |
+
+Every release, with its notes and checksums, is on the [Releases page](https://github.com/fantomc0der/ampline/releases). [SECURITY.md](SECURITY.md#checking-a-download) shows how to check a download.
+
+Or from a terminal. On macOS and Linux (change the file name to the one for your computer):
+
+```sh
+curl -LO https://github.com/fantomc0der/ampline/releases/latest/download/ampline-aarch64-apple-darwin.tar.gz
+tar xzf ampline-aarch64-apple-darwin.tar.gz
+./ampline-aarch64-apple-darwin/ampline
+```
+
+On Windows:
+
+```powershell
+curl.exe -LO https://github.com/fantomc0der/ampline/releases/latest/download/ampline-x86_64-pc-windows-msvc.zip
+tar -xf ampline-x86_64-pc-windows-msvc.zip
+.\ampline-x86_64-pc-windows-msvc\ampline.exe
+```
+
+Move `ampline` to a folder on your `PATH` to start it from anywhere.
+
+What each system needs:
+
+- **Windows** needs nothing installed. The download is not signed, so a copy fetched with a web browser may be met by "Windows protected your PC": choose "More info", then "Run anyway".
+- **macOS** 11 or newer. The download is not signed, and macOS refuses to open an unsigned program that a web browser downloaded. Download with the `curl` command above instead, or allow it once under System Settings, Privacy & Security, "Open Anyway".
+- **Linux** needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and newer) and the ALSA library, which desktop systems already have. If you see `error while loading shared libraries: libasound.so.2`, install `libasound2t64` (Debian 13, Ubuntu 24.04 and newer), `libasound2` (older Debian and Ubuntu) or `alsa-lib` (Fedora, Arch).
+
+Ampline was written and used on Windows. The macOS and Linux downloads pass the whole test suite on those systems, but nobody has yet reported hearing them play. If you do, [an issue](https://github.com/fantomc0der/ampline/issues) that says "it plays" is as welcome as one that reports a fault.
+
+A terminal with truecolor and Unicode block characters gives the best picture (Windows Terminal, iTerm2, kitty, WezTerm, GNOME Terminal and most others).
+
+### Build from source
+
 Requires Rust 1.89 or newer. If you have rustup, `cargo` uses the version that `rust-toolchain.toml` names and downloads it the first time.
 
 ```sh
-cargo install --path .
+cargo install --locked --git https://github.com/fantomc0der/ampline
 ```
 
-or build without installing:
+or, in a clone, build without installing:
 
 ```sh
 cargo build --release
@@ -39,9 +81,7 @@ cargo build --release
 
 On Linux, install the ALSA development headers first (`libasound2-dev` on Debian and Ubuntu). Windows and macOS need nothing extra.
 
-To include Opus decoding, add `--features opus`. That compiles the bundled libopus C code, so it needs a C compiler and CMake.
-
-A terminal with truecolor and Unicode block characters gives the best picture (Windows Terminal, iTerm2, kitty, WezTerm, GNOME Terminal and most others).
+The downloads include Opus decoding. A source build leaves it out unless you add `--features opus`, which compiles the bundled libopus C code and so needs a C compiler and CMake.
 
 ## Usage
 
