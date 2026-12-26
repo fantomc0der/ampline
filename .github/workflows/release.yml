@@ -146,10 +146,6 @@ jobs:
       # No cache: a release is built from nothing but the sources.
       - name: Build
         run: cargo build --release --locked --features "$FEATURES" --target "$TARGET"
-      # The whole suite, built the way the download is and run on the kind of
-      # machine it is for. CI tests an unoptimized build on three of the five.
-      - name: Test
-        run: cargo test --release --locked --features "$FEATURES" --target "$TARGET" --no-fail-fast
       - name: Write the third-party notices
         run: bash .github/scripts/third-party-notices.sh "$TARGET" "$FEATURES" THIRD-PARTY-NOTICES.txt
       - name: Package
@@ -233,6 +229,15 @@ jobs:
             ampline-*.zip
           if-no-files-found: error
           retention-days: 7
+      # The whole suite, optimized as the download is and run on the kind of
+      # machine it is for. CI tests an unoptimized build on three of the five.
+      # It is the last step on purpose: testing builds the program again, with
+      # what the tests depend on mixed in, and writes it over the one the build
+      # made. By now the archive is made and handed on, so nothing the tests
+      # bring in can touch it, and a failed test still fails the job, which
+      # stops the release.
+      - name: Test
+        run: cargo test --release --locked --features "$FEATURES" --target "$TARGET" --no-fail-fast
 
   # The Linux downloads, started on the oldest systems the README names. The
   # build job cannot show this: it has every library the build needed.
@@ -276,6 +281,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: {}
+    outputs:
+      digest: ${{ steps.digest.outputs.digest }}
     env:
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
@@ -310,6 +317,15 @@ jobs:
             echo "[How to install](https://github.com/$GITHUB_REPOSITORY/blob/v$VERSION/README.md#install) · [Security](https://github.com/$GITHUB_REPOSITORY/blob/v$VERSION/SECURITY.md)"
           } > body.md
           cat body.md
+      # One number for every name and every byte checked above. It reaches the
+      # publish job as a job output, which does not travel through the store
+      # the files travel through.
+      - name: Take the digest of it all
+        id: digest
+        run: |
+          digest=$(LC_ALL=C sha256sum release/* body.md | sha256sum | cut -d' ' -f1)
+          echo "$digest"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
@@ -334,12 +350,21 @@ jobs:
       attestations: write
     env:
       VERSION: ${{ needs.plan.outputs.version }}
+      EXPECTED: ${{ needs.assemble.outputs.digest }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release
-      - name: List what is about to be published
-        run: ls -lA release && test "$(ls -A release | wc -l)" -eq 6 && test -s body.md
+      - name: Check that this is what was assembled
+        run: |
+          ls -lA release
+          test "$(ls -A release | wc -l)" -eq 6
+          digest=$(LC_ALL=C sha256sum release/* body.md | sha256sum | cut -d' ' -f1)
+          echo "$digest"
+          if [[ -z $EXPECTED || $digest != "$EXPECTED" ]]; then
+            echo "::error::These are not the files the Assemble job checked (its digest: ${EXPECTED:-none})."
+            exit 1
+          fi
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: release/*

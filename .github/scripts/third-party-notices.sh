@@ -89,7 +89,9 @@ without_file=" $(echo $without_file) "
         done
 } > "$out"
 
-count=$(grep -c '^==== ' "$out")
+# `-a`: one byte that is not text in a license file must not make grep treat the whole file as
+# binary and print nothing.
+count=$(grep -ac '^==== ' "$out")
 bytes=$(wc -c < "$out")
 echo "Notices for $count crates, $bytes bytes."
 
@@ -101,8 +103,8 @@ problem() {
 # What a file that was put together wrongly looks like.
 [[ $count -ge 100 ]] || problem "Only $count crates in the notices file."
 [[ $bytes -ge 1000000 ]] || problem "The notices file has $bytes bytes: the license texts are missing."
-repeated=$(grep '^==== ' "$out" | sort | uniq -d)
+repeated=$(grep -a '^==== ' "$out" | sort | uniq -d)
 [[ -z $repeated ]] || problem "Listed more than once: $(echo "$repeated" | tr '\n' ' ')"
-if grep -q $'\x1b' "$out"; then
+if grep -aq $'\x1b' "$out"; then
     problem "The notices file has terminal escape codes in it."
 fi
