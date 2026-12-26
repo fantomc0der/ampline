@@ -8,4 +8,41 @@ The minimum Rust version, the Cargo features and the exact look of the screen ar
 
 ## Unreleased
 
-Nothing has been released yet. The first release will be 1.0.0.
+## 1.0.0-rc.1 - 2026-12-26
+
+A candidate for 1.0.0, published so that the downloads can be tried before the release itself. If nothing turns up, 1.0.0 will be the same program. A candidate promises nothing about the versions that follow it.
+
+This is the first version that can be downloaded and run without building it:
+
+- Windows 10 and 11 on x86-64: `ampline-x86_64-pc-windows-msvc.zip`
+- macOS 11 and newer on Apple silicon: `ampline-aarch64-apple-darwin.tar.gz`
+- macOS 11 and newer on Intel: `ampline-x86_64-apple-darwin.tar.gz`
+- Linux on x86-64: `ampline-x86_64-unknown-linux-gnu.tar.gz`
+- Linux on 64-bit ARM: `ampline-aarch64-unknown-linux-gnu.tar.gz`
+
+Linux needs glibc 2.35 or newer (Debian 12, Ubuntu 22.04 and newer) and the ALSA library, which desktop systems already have. Each archive holds the program, its license and the licenses of the libraries inside it. Opus decoding is included.
+
+To try it on macOS or Linux, with the file name for your computer:
+
+```sh
+curl -LO https://github.com/fantomc0der/ampline/releases/download/v1.0.0-rc.1/ampline-aarch64-apple-darwin.tar.gz
+tar xzf ampline-aarch64-apple-darwin.tar.gz
+./ampline-aarch64-apple-darwin/ampline
+```
+
+On Windows:
+
+```powershell
+curl.exe -LO https://github.com/fantomc0der/ampline/releases/download/v1.0.0-rc.1/ampline-x86_64-pc-windows-msvc.zip
+tar -xf ampline-x86_64-pc-windows-msvc.zip
+.\ampline-x86_64-pc-windows-msvc\ampline.exe
+```
+
+The README's "Install" section still describes building from source. It changes with 1.0.0.
+
+Before you try it:
+
+- Ampline was written and used on Windows. The macOS and Linux programs pass the whole test suite on those systems, but nobody has listened to them yet.
+- The downloads are not signed, so Windows and macOS may warn about the program the first time it runs.
+
+If you run it on macOS or Linux, [an issue](https://github.com/fantomc0der/ampline/issues) that says "it plays" is as welcome as one that reports a fault. If your system warned you, please include its words.
