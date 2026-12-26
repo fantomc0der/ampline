@@ -28,6 +28,7 @@ Three things follow from the rule that the code does not show:
 | Write a test for the audio or the interface | `docs/research/stack.md`, "Testing without a sound device" |
 | Choose a word the user will read | `PRODUCT.md`, "Capabilities and Constraints", has the words to use. The README sets the tone. |
 | Change anything about Spotify playlists | `src/spotify/mod.rs` for how the parts talk, the README under "Spotify playlists" for what the user is promised, and `PRODUCT.md` for why the feature exists and the condition it is held to |
+| Publish a release, or change how the downloads are built | `docs/DEVELOPMENT.md`, "Releasing". A merge that changes `version` in `Cargo.toml` publishes, and a published release cannot be changed or its number used again. |
 
 ## Traps
 
@@ -42,6 +43,7 @@ Three things follow from the rule that the code does not show:
 - **Tests never open the sound device or the user's settings.** They use the silent output and temporary folders. A test that needs a real device is marked `#[ignore]`.
 - **Tests never reach Spotify, and nothing reaches it before the user asks.** The player and the interface are tested with the scripted backend in `spotify::testing`, the remote control with a scripted `Api`, and the Web API client against a server on the loopback address. The worker thread starts with the first request that needs Spotify (`src/spotify/remote.rs`, `Client::send`); keep it that way.
 - **Spotify tracks are not decoded here.** A Spotify device plays them and Ampline controls it, so the engine, the equalizer and the visualizer never see them. The player routes by the kind of the current entry (`Player::remote`), and one playlist never holds both kinds (`Player::one_kind`). The comment at the top of `src/spotify/remote.rs` has the rules for trusting what Spotify reports.
+- **The required check on `main` is the job named `CI gate`** in `.github/workflows/ci.yml`. A job added to that file gates nothing until it is in the `needs` list of `CI gate`. Renaming that job, or giving the workflow a path filter, leaves every pull request waiting for a check that never reports.
 - **`examples/shot/capture.ps1` opens a window on the user's desktop** for a few seconds. Say so before you run it. `cargo run --example shot` needs no window and is the normal way to look.
 
 ## Keys

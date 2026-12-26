@@ -71,3 +71,36 @@ A terminal cell that is filled is filled to its edges, so two filled cells on ne
 - A playlist row ends in a blank cell, as it starts with one, so that a length does not touch the scrollbar.
 - A stroke of a time digit that ends without a corner ends in a half line (`╻`, `╹`, `╺`, `╸`). A corner sits in the middle of its cell; a whole line would reach the edge and make that digit taller or wider than the others.
 - Anything drawn over something else goes through `widgets::fill` or `widgets::put`. A style only adds to the attributes of a cell, and these two clear what was there first. Without that the bold or reverse video underneath shows through, which is how equalizer thumbs once showed through dialogs. `app::tests::a_dialog_shows_nothing_of_the_panes_under_it` holds this.
+
+## Releasing
+
+A release is a pull request that changes `version` in `Cargo.toml`. Merging it publishes: `.github/workflows/release.yml` builds the downloads, makes the tag `v` plus the version, and creates the release on GitHub. Nobody pushes a tag, and nothing else publishes.
+
+1. On a branch, set the new `version` in `Cargo.toml` and run `cargo build`, which writes it into `Cargo.lock`.
+2. In `CHANGELOG.md`, turn "Unreleased" into the section for the release, `## 1.2.3 - 2027-01-31`, and put a new, empty `## Unreleased` above it. That section becomes the release notes, word for word, so write it for the person who downloads.
+3. Open the pull request, named "Release 1.2.3". Two things happen on it. `Release plan` in CI fails if the version is not a version, if `Cargo.lock` is out of step, if the changelog has no section for it, or if the tag exists already. And the release workflow runs as a dry run: it builds and checks all five downloads and publishes nothing. The archives can be downloaded from that run for a week.
+4. Merge it when the dry run is green. Nothing else holds a red one back: the dry run is not a required check, because it only runs on pull requests that touch the build. The run named "Release" on `main` then publishes when every download is built and checked.
+
+A version with a hyphen, such as `1.3.0-rc.1`, is published as a pre-release and does not become the latest release. Any other version becomes the latest when it is published, so release in order: a fix for an older line, published after a newer release, would take "latest" from it.
+
+### When a release goes wrong
+
+A published release cannot be changed, and its tag and version number cannot be used again, even after the release is deleted. The repository is set up that way so that a download never changes after someone has checked it. So:
+
+- If the run failed before publishing for a passing reason (a runner that died, a network error), use "Re-run failed jobs" on it. Nothing was tagged, so nothing is in the way. After a week the files the earlier jobs built are gone, and it has to be "Re-run all jobs".
+- If something has to be fixed first, in the workflow or in the program, merge the fix and then release the next number (`1.2.4`, or `rc.2`), with the changelog section renamed to match. There is no way to publish by hand, on purpose: one way to publish is one thing to keep safe.
+- GitHub's "Revert" button on a release pull request does not undo the release, and its pull request fails `Release plan`, as it should: the version it goes back to is published already. Revert the change in the program and release the next number.
+- Do not write `[skip ci]` or `[skip actions]` in a pull request's description. The description becomes the commit message on `main`, and those words stop the workflows there, the release among them.
+
+### What the downloads are made of
+
+- Five targets, each built on its own kind of machine: Linux on x86-64 and ARM, macOS on Intel and Apple silicon, Windows on x86-64. The list is the `matrix` of the `build` job, and the `publish` job refuses to publish if one is missing. Removing or adding a target changes both, and the table in the README.
+- Opus decoding is on (`--features opus`), because someone who downloads cannot add a feature. CI tests that configuration on all three systems.
+- The Linux programs are built inside Debian 12, so they start on any system with glibc 2.35 or newer, which takes in Debian 12 and Ubuntu 22.04. The workflow reads the highest glibc version the program asks for and fails above 2.35, then starts each download in a clean Debian 12 and Ubuntu 22.04. The image is pinned by its digest in the workflow; nothing updates that by itself. Changing it is safe at any time, because rustup inside the image takes the Rust version from `rust-toolchain.toml` whatever the image came with.
+- The macOS programs are built for macOS 11 and newer (`MACOSX_DEPLOYMENT_TARGET` in the workflow), and the workflow reads that back from each program.
+- The Windows program has the C runtime linked in (`.cargo/config.toml`), so it needs nothing installed.
+- Each archive holds the program, `LICENSE` and `THIRD-PARTY-NOTICES.txt`. The notices are written by `.github/scripts/third-party-notices.sh` from the license files of the crates that were compiled in. A few crates publish no license file; the script names them, and stops the build when a new one appears, so that a dependency update which brings one in shows up red.
+- Each build runs the whole test suite, optimized as the download is, on the kind of machine the download is for. CI tests an unoptimized build, on three of the five. The tests are the last step, after the archive is made and handed on, because testing builds the program a second time with the test-only crates mixed in, and that one must not be the one that ships.
+- `SHA256SUMS` lists the archives, and the release carries an attestation that says which workflow run built each file.
+
+The build job gets a token that can only read, and compiles everything. `Assemble` gets no token and puts together what the release will hold; it runs in a dry run too. The publish job gets the token that can write a release and sign for it, and runs no code from the project or its crates: it only attests and uploads what `Assemble` made, after checking a digest of it that `Assemble` passes along. Keep that split when changing the workflow.
