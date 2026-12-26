@@ -58,9 +58,15 @@ if [[ $version != "$previous" ]]; then
         fail "CHANGELOG.md has no section '## $version' with text in it. That section becomes the release notes."
 
     if [[ ${CHECK_TAG:-false} == true ]]; then
-        if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
-            fail "The tag v$version exists already. A version is released once; use the next number."
-        fi
+        # 0: the tag exists. 2: it does not. Anything else: the question was not answered,
+        # and a release must not go ahead on a guess.
+        found=0
+        git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null || found=$?
+        case $found in
+            0) fail "The tag v$version exists already. A version is released once; use the next number." ;;
+            2) ;;
+            *) fail "Could not find out whether the tag v$version exists (git ls-remote ended with $found)." ;;
+        esac
     fi
 else
     echo "The version is $version, as before. Nothing to release."

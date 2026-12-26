@@ -79,9 +79,9 @@ A release is a pull request that changes `version` in `Cargo.toml`. Merging it p
 1. On a branch, set the new `version` in `Cargo.toml` and run `cargo build`, which writes it into `Cargo.lock`.
 2. In `CHANGELOG.md`, turn "Unreleased" into the section for the release, `## 1.2.3 - 2027-01-31`, and put a new, empty `## Unreleased` above it. That section becomes the release notes, word for word, so write it for the person who downloads.
 3. Open the pull request, named "Release 1.2.3". Two things happen on it. `Release plan` in CI fails if the version is not a version, if `Cargo.lock` is out of step, if the changelog has no section for it, or if the tag exists already. And the release workflow runs as a dry run: it builds and checks all five downloads and publishes nothing. The archives can be downloaded from that run for a week.
-4. Merge it. The run named "Release" on `main` publishes when every download is built and checked.
+4. Merge it when the dry run is green. Nothing else holds a red one back: the dry run is not a required check, because it only runs on pull requests that touch the build. The run named "Release" on `main` then publishes when every download is built and checked.
 
-A version with a hyphen, such as `1.3.0-rc.1`, is published as a pre-release and does not become the latest release.
+A version with a hyphen, such as `1.3.0-rc.1`, is published as a pre-release and does not become the latest release. Any other version becomes the latest when it is published, so release in order: a fix for an older line, published after a newer release, would take "latest" from it.
 
 ### When a release goes wrong
 
@@ -95,7 +95,8 @@ A published release cannot be changed, and its tag and version number cannot be 
 
 - Five targets, each built on its own kind of machine: Linux on x86-64 and ARM, macOS on Intel and Apple silicon, Windows on x86-64. The list is the `matrix` of the `build` job, and the `publish` job refuses to publish if one is missing. Removing or adding a target changes both, and the table in the README.
 - Opus decoding is on (`--features opus`), because someone who downloads cannot add a feature. CI tests that configuration on all three systems.
-- The Linux programs are built inside Debian 12, so they start on any system with glibc 2.36 or newer, and on Ubuntu 22.04. The workflow reads the highest glibc version the program asks for and fails above 2.36, then starts each download in a clean Debian 12 and Ubuntu 22.04. The image is pinned by its digest in the workflow; nothing updates that by itself. Changing it is safe at any time, because rustup inside the image takes the Rust version from `rust-toolchain.toml` whatever the image came with.
+- The Linux programs are built inside Debian 12, so they start on any system with glibc 2.35 or newer, which takes in Debian 12 and Ubuntu 22.04. The workflow reads the highest glibc version the program asks for and fails above 2.35, then starts each download in a clean Debian 12 and Ubuntu 22.04. The image is pinned by its digest in the workflow; nothing updates that by itself. Changing it is safe at any time, because rustup inside the image takes the Rust version from `rust-toolchain.toml` whatever the image came with.
+- The macOS programs are built for macOS 11 and newer (`MACOSX_DEPLOYMENT_TARGET` in the workflow), and the workflow reads that back from each program.
 - The Windows program has the C runtime linked in (`.cargo/config.toml`), so it needs nothing installed.
 - Each archive holds the program, `LICENSE` and `THIRD-PARTY-NOTICES.txt`. The notices are written by `.github/scripts/third-party-notices.sh` from the license files of the crates that were compiled in.
 - `SHA256SUMS` lists the archives, and the release carries an attestation that says which workflow run built each file.

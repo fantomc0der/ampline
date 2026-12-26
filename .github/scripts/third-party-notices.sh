@@ -7,12 +7,16 @@
 # `cargo fetch` has to run first. Nothing a crate contains is run or
 # evaluated; its files are only copied.
 #
-# Usage: third-party-notices.sh TARGET OUTPUT_FILE
+# Usage: third-party-notices.sh TARGET FEATURES OUTPUT_FILE
+#   FEATURES  the Cargo features the program was built with, as given to
+#             `cargo build --features`, so that the list is of that build
 
 set -euo pipefail
 
-target=${1:?usage: third-party-notices.sh TARGET OUTPUT_FILE}
-out=${2:?usage: third-party-notices.sh TARGET OUTPUT_FILE}
+usage="usage: third-party-notices.sh TARGET FEATURES OUTPUT_FILE"
+target=${1:?$usage}
+features=${2?$usage}
+out=${3:?$usage}
 
 cargo_home=${CARGO_HOME:-$HOME/.cargo}
 # On Windows the folder is written C:\..., which this shell cannot search.
@@ -29,30 +33,36 @@ registry=("$cargo_home"/registry/src/*/)
     echo "Ampline includes the following software. Each part is listed with its"
     echo "license, and with the license files it is distributed with."
 
-    cargo tree --locked --features opus --target "$target" --edges normal --prefix none \
-            --format '{p}|{l}|{r}' |
+    # Without color: a colored line has escape codes around the mark for a repeated crate,
+    # which the `sed` below would then not remove.
+    cargo tree --color never --locked --features "$features" --target "$target" --edges normal \
+            --prefix none --format '{p}|{l}|{r}' |
         sed 's/ (\*)$//' | grep -v '^ampline v' | sort -u |
         while IFS='|' read -r package license source; do
             name=${package%% *}
             version=${package#* v}
             version=${version%% *}
             dir="${registry[0]}$name-$version"
+            # A crate from the registry whose folder is not there would be listed by name
+            # only, with none of its license text.
+            if [[ ! -d $dir ]]; then
+                echo "::error::The sources of $name $version are not in ${registry[0]}." >&2
+                exit 1
+            fi
 
             printf '\n\n==== %s %s\nLicense: %s\nSource: %s\n\n' "$name" "$version" "$license" "$source"
 
             found=false
-            if [[ -d $dir ]]; then
-                for file in "$dir"/*; do
-                    [[ -f $file ]] || continue
-                    case "$(basename "$file" | tr '[:upper:]' '[:lower:]')" in
-                        license* | licence* | copying* | notice* | copyright* | unlicense*)
-                            cat "$file"
-                            echo
-                            found=true
-                            ;;
-                    esac
-                done
-            fi
+            for file in "$dir"/*; do
+                [[ -f $file ]] || continue
+                case "$(basename "$file" | tr '[:upper:]' '[:lower:]')" in
+                    license* | licence* | copying* | notice* | copyright* | unlicense*)
+                        cat "$file"
+                        echo
+                        found=true
+                        ;;
+                esac
+            done
 
             if [[ $found == false && -z $license ]]; then
                 echo "::error::$name $version has neither a license file nor a license field." >&2
@@ -62,9 +72,19 @@ registry=("$cargo_home"/registry/src/*/)
 } > "$out"
 
 count=$(grep -c '^==== ' "$out")
-echo "Notices for $count crates, $(wc -c < "$out") bytes."
-# Far fewer than usual means the list of crates was not read properly.
-[[ $count -ge 100 ]] || {
-    echo "::error::Only $count crates in the notices file."
+bytes=$(wc -c < "$out")
+echo "Notices for $count crates, $bytes bytes."
+
+problem() {
+    echo "::error::$1"
     exit 1
 }
+
+# What a file that was put together wrongly looks like.
+[[ $count -ge 100 ]] || problem "Only $count crates in the notices file."
+[[ $bytes -ge 1000000 ]] || problem "The notices file has $bytes bytes: the license texts are missing."
+repeated=$(grep '^==== ' "$out" | sort | uniq -d)
+[[ -z $repeated ]] || problem "Listed more than once: $(echo "$repeated" | tr '\n' ' ')"
+if grep -q $'\x1b' "$out"; then
+    problem "The notices file has terminal escape codes in it."
+fi
