@@ -1,0 +1,302 @@
+# Builds the downloads, and publishes a release when the version changes.
+#
+# A release is published by exactly one thing: a push to main that changes
+# `version` in Cargo.toml. The tag is `v` plus that version, so the tag and
+# what `ampline --version` prints cannot disagree. Nobody pushes a tag.
+#
+# The same build runs as a dry run, publishing nothing:
+# - on a pull request that touches what the build depends on, so the release
+#   pull request has built every download before it is merged;
+# - when the workflow is started by hand.
+#
+# Three jobs, with three levels of trust:
+#   plan     decides, and checks the version, the lock file and the changelog
+#   build    compiles the project and every crate it uses; read-only token
+#   publish  holds the token that can write a release and sign for it, and
+#            runs no code from the project: it only moves files
+#
+# The release is created in one step that makes the tag last. A run that
+# fails leaves no tag, so "Re-run failed jobs" is safe. A published release
+# cannot be changed: a mistake in one is fixed by the next version.
+#
+# docs/DEVELOPMENT.md, "Releasing", has the steps for a person.
+
+name: Release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .cargo/**
+      - .github/workflows/release.yml
+      - .github/scripts/**
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      # Build on a version change, and always for a dry run.
+      build: ${{ steps.plan.outputs.changed == 'true' || github.event_name != 'push' }}
+      # Publish only from a push to main that changes the version.
+      publish: ${{ steps.plan.outputs.changed == 'true' && github.event_name == 'push' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Plan
+        id: plan
+        env:
+          CHECK_TAG: "true"
+        run: bash .github/scripts/release-plan.sh notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.changed == 'true'
+        with:
+          name: release-notes
+          path: notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The Linux rows build inside Debian 12, whose C library (glibc 2.36)
+          # is older than the runner's. A binary runs on systems with the C
+          # library it was built against or a newer one, so this is what lets
+          # the downloads start on Debian 12 and Ubuntu 22.04. The image is
+          # pinned by digest; rustup inside it still takes the Rust version
+          # from rust-toolchain.toml.
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+            container: rust:1.99.1-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            container: rust:1.99.1-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+          - target: aarch64-apple-darwin
+            os: macos-15
+          - target: x86_64-pc-windows-msvc
+            os: windows-2025
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the ALSA headers and CMake
+        if: runner.os == 'Linux'
+        run: apt-get update && apt-get install -y --no-install-recommends libasound2-dev cmake
+      - name: Install the Rust toolchain
+        run: |
+          rustup set profile minimal
+          rustup toolchain install --no-self-update
+          rustup target add "$TARGET"
+          rustc --version
+      # No cache: a release is built from nothing but the sources.
+      - name: Build
+        run: cargo build --release --locked --features opus --target "$TARGET"
+      - name: Write the third-party notices
+        run: bash .github/scripts/third-party-notices.sh "$TARGET" THIRD-PARTY-NOTICES.txt
+      - name: Package
+        run: |
+          dir="ampline-$TARGET"
+          mkdir "$dir"
+          cp LICENSE THIRD-PARTY-NOTICES.txt "$dir/"
+          if [[ $RUNNER_OS == Windows ]]; then
+            cp "target/$TARGET/release/ampline.exe" "$dir/"
+            7z a -bso0 "$dir.zip" "$dir"
+          else
+            cp "target/$TARGET/release/ampline" "$dir/"
+            tar -czf "$dir.tar.gz" "$dir"
+          fi
+          rm -r "$dir"
+      # From the archive, the way a person gets it, and not from the build folder.
+      - name: Check the packaged program
+        run: |
+          mkdir unpacked
+          if [[ $RUNNER_OS == Windows ]]; then
+            7z x -bso0 -ounpacked "ampline-$TARGET.zip"
+            bin="unpacked/ampline-$TARGET/ampline.exe"
+          else
+            tar -xzf "ampline-$TARGET.tar.gz" -C unpacked
+            bin="unpacked/ampline-$TARGET/ampline"
+          fi
+          ls -l "unpacked/ampline-$TARGET"
+          test -s "unpacked/ampline-$TARGET/LICENSE"
+          test -s "unpacked/ampline-$TARGET/THIRD-PARTY-NOTICES.txt"
+          reported=$("$bin" --version)
+          echo "$reported"
+          test "$reported" = "ampline $VERSION"
+      - name: Check what the program needs from a Linux system
+        if: runner.os == 'Linux'
+        run: |
+          bin="unpacked/ampline-$TARGET/ampline"
+          echo "Shared libraries:"
+          readelf -d "$bin" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | sort | tee needed.txt
+          # The loader is listed on some architectures; it is part of the C library.
+          unexpected=$(grep -vxE 'libasound\.so\.2|libc\.so\.6|libm\.so\.6|libgcc_s\.so\.1|ld-linux-.*\.so\.[0-9]+' needed.txt || true)
+          if [[ -n $unexpected ]]; then
+            echo "::error::The program needs a library nobody decided on: $unexpected"
+            exit 1
+          fi
+          echo "C library versions asked for:"
+          readelf -V "$bin" | grep -oE 'GLIBC_[A-Z0-9_.]+' | sort -Vu | tee glibc.txt
+          # GLIBC_ABI_DT_RELR means 2.36, and is counted as that.
+          highest=$(sed 's/^GLIBC_ABI_DT_RELR$/GLIBC_2.36/; s/^GLIBC_//' glibc.txt | grep -E '^[0-9.]+$' | sort -V | tail -1)
+          echo "Highest: $highest. The README promises 2.36."
+          if [[ $(printf '%s\n' "$highest" 2.36 | sort -V | tail -1) != 2.36 ]]; then
+            echo "::error::The program needs glibc $highest, which is newer than the 2.36 the README promises."
+            exit 1
+          fi
+      - name: Check the Windows program needs no C runtime library
+        if: runner.os == 'Windows'
+        run: |
+          if grep -aqi 'vcruntime' "unpacked/ampline-$TARGET/ampline.exe"; then
+            echo "::error::The program asks for the Visual C++ runtime, which a clean Windows does not have."
+            exit 1
+          fi
+      - name: Check the macOS program is for this kind of Mac
+        if: runner.os == 'macOS'
+        run: |
+          archs=$(lipo -archs "unpacked/ampline-$TARGET/ampline")
+          echo "$archs"
+          test "$archs" = "${TARGET%%-*}" || test "$archs/$TARGET" = "arm64/aarch64-apple-darwin"
+      # A pull request from a fork builds and checks, and leaves no download behind.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event.pull_request.head.repo.fork != true
+        with:
+          name: ampline-${{ matrix.target }}
+          path: |
+            ampline-*.tar.gz
+            ampline-*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  # The Linux downloads, started on the oldest systems the README names. The
+  # build job cannot show this: it has every library the build needed.
+  oldest-linux:
+    name: Run on ${{ matrix.image }} (${{ matrix.target }})
+    needs: [plan, build]
+    if: needs.plan.outputs.build == 'true' && github.event.pull_request.head.repo.fork != true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04, image: "debian:12" }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04, image: "ubuntu:22.04" }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm, image: "debian:12" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    permissions: {}
+    env:
+      TARGET: ${{ matrix.target }}
+      IMAGE: ${{ matrix.image }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ampline-${{ matrix.target }}
+      - name: Run the download in a clean system
+        run: |
+          tar -xzf "ampline-$TARGET.tar.gz"
+          reported=$(docker run --rm -v "$PWD/ampline-$TARGET:/ampline:ro" "$IMAGE" sh -c '
+            apt-get update > /dev/null && apt-get install -y --no-install-recommends libasound2 > /dev/null &&
+            /ampline/ampline --version')
+          echo "$reported"
+          test "$reported" = "ampline $VERSION"
+
+  publish:
+    name: Publish
+    needs: [plan, build, oldest-linux]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: ampline-*
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+      - name: Check that every download is here, and nothing else
+        working-directory: dist
+        run: |
+          ls -l
+          expected="ampline-aarch64-apple-darwin.tar.gz
+          ampline-aarch64-unknown-linux-gnu.tar.gz
+          ampline-x86_64-apple-darwin.tar.gz
+          ampline-x86_64-pc-windows-msvc.zip
+          ampline-x86_64-unknown-linux-gnu.tar.gz"
+          test "$(ls | sort)" = "$(echo "$expected" | sed 's/^ *//' | sort)"
+      - name: Write the checksums
+        working-directory: dist
+        run: sha256sum ampline-* > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            cat notes.md
+            echo
+            echo "---"
+            echo
+            echo "[How to install](https://github.com/$GITHUB_REPOSITORY#install) · [Checking a download](https://github.com/$GITHUB_REPOSITORY/blob/v$VERSION/SECURITY.md#checking-a-download)"
+          } > body.md
+          kind=(--latest)
+          if [[ $VERSION == *-* ]]; then kind=(--prerelease --latest=false); fi
+          # With files given, the release stays a draft until every one is
+          # uploaded. The tag is made when it is published.
+          gh release create "v$VERSION" dist/* \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Ampline $VERSION" --notes-file body.md "${kind[@]}"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$VERSION" \
+            --jq '{tag_name, draft, prerelease, immutable, assets: [.assets[].name]}'

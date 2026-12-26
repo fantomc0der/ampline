@@ -1,0 +1,6 @@
+# On Windows the C runtime is linked into the program, so the download runs
+# on a clean system with no Visual C++ runtime to install. It is set here and
+# not in the release workflow, so that a build on your machine is the same as
+# the one that is published.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

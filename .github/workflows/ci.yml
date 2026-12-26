@@ -111,6 +111,26 @@ jobs:
       - name: Check
         run: rustc --version && cargo check --locked --features opus
 
+  # A pull request that changes the version in Cargo.toml is a release: its
+  # merge publishes. Whatever the release needs (a version that is a version,
+  # the lock file in step, a section in the changelog, a tag that is still
+  # free) is checked here, before that merge and not after it. The release
+  # workflow runs the same script. On main the tag is not looked at, because
+  # the release that this very push started may have made it already.
+  release-plan:
+    name: Release plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check the version, the lock file and the changelog
+        env:
+          CHECK_TAG: ${{ github.event_name == 'pull_request' }}
+        run: bash .github/scripts/release-plan.sh "$RUNNER_TEMP/notes.md"
+
   # The one required check. `if: always()` matters: without it this job is
   # skipped when a job it needs fails, and a skipped check counts as passed.
   # A job that is not in `needs` here does not gate anything: add every new
@@ -118,7 +138,7 @@ jobs:
   gate:
     name: CI gate
     if: always()
-    needs: [test, default-features, msrv]
+    needs: [test, default-features, msrv, release-plan]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
