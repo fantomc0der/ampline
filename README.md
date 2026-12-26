@@ -18,7 +18,7 @@ Ampline is an original program with its own name, look and themes. It is not aff
 - A main menu, a visualizer options menu and playlist menus, on keys, on buttons and on the right mouse button.
 - Internet radio over http and https (MP3, AAC-LC and Ogg Vorbis streams) with live stream titles.
 - Loads playlists from your Spotify account and controls their playback in the Spotify app. Needs Spotify Premium and a one-time setup.
-- Full mouse support: buttons, sliders, menus, playlist selection, drag to reorder, wheel.
+- Full mouse support: buttons, sliders, menus, playlist selection, drag to reorder, the playlist scrollbar, wheel.
 - Four color themes, a compact one-line mode, and layouts that adapt down to very small terminals.
 - Remembers the playlist, the current track, volume, equalizer and view settings between sessions.
 

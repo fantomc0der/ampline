@@ -12,7 +12,7 @@ The minimum Rust version, the Cargo features and the exact look of the screen ar
 
 Fixed:
 
-- The playlist's scrollbar now answers the mouse. Drag its thumb to scroll the list, or click above or below the thumb to bring it to the pointer. Until now it only showed how far the list was scrolled.
+- The playlist's scrollbar now answers the mouse. Drag its thumb to scroll the list, or click above or below the thumb to bring it to the pointer. Until now it only showed how far the list was scrolled. The mouse wheel over the scrollbar scrolls the list as well; before, it changed the volume there.
 
 Nothing else changes, and nothing looks different. Your settings and saved playlists carry over as they are.
 
