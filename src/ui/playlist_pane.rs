@@ -147,7 +147,9 @@ fn render_list(buf: &mut Buffer, inner: Rect, rows: usize, view: &PlaylistView, 
     }
 
     if scrollbar {
-        render_scrollbar(buf, Rect::new(inner.right() - 1, inner.y, 1, rows as u16), scroll, len, theme);
+        let bar = Rect::new(inner.right() - 1, inner.y, 1, rows as u16);
+        render_scrollbar(buf, bar, scroll, len, theme);
+        hits.push(bar, Target::PlaylistScrollbar);
     }
 }
 
@@ -191,12 +193,73 @@ fn render_row(
     }
 }
 
+/// Cells of the scrollbar's thumb for `len` entries seen through `rows` rows: the share
+/// of the list that is in view. Only a list longer than its view has a scrollbar.
+fn thumb_len(rows: usize, len: usize) -> usize {
+    ((rows as u128 * rows as u128 / len as u128) as usize).max(1)
+}
+
+/// The row of the thumb's first cell, counted from the top of the scrollbar.
+fn thumb_top(scroll: usize, rows: usize, len: usize) -> usize {
+    let last = len - rows;
+    let span = rows - thumb_len(rows, len);
+    ((scroll.min(last) as u128 * span as u128 + last as u128 / 2) / last as u128) as usize
+}
+
+/// Where in the thumb a press on row `y` of the scrollbar drawn in `area` takes hold,
+/// in cells from the thumb's first. A press on the thumb holds it by the cell that was
+/// pressed; a press on the track holds it by its middle, which brings the thumb to the
+/// pointer.
+pub fn scrollbar_grab(area: Rect, y: u16, scroll: usize, len: usize) -> usize {
+    let rows = area.height as usize;
+    if rows == 0 || len <= rows {
+        return 0;
+    }
+    let thumb = thumb_len(rows, len);
+    let top = thumb_top(scroll, rows, len);
+    match (y.saturating_sub(area.y) as usize).checked_sub(top) {
+        Some(cell) if y >= area.y && cell < thumb => cell,
+        _ => thumb / 2,
+    }
+}
+
+/// The scroll offset for a pointer on row `y` that holds the thumb by its cell `grab`
+/// (see [`scrollbar_grab`]), for the scrollbar drawn in `area` with the list at `scroll`.
+/// `None` when there is no scrollbar, or when its thumb fills it and has nowhere to go.
+///
+/// The thumb has fewer places than the list has offsets. A pointer that asks for the
+/// place the thumb is in leaves the list where it is, so a press on the thumb moves
+/// nothing. Another place gives the offset nearest to it, which draws the thumb there.
+/// A row past either end gives the first or the last offset.
+pub fn scrollbar_scroll(area: Rect, y: u16, grab: usize, scroll: usize, len: usize) -> Option<usize> {
+    let rows = area.height as usize;
+    if rows == 0 || len <= rows {
+        return None;
+    }
+    let thumb = thumb_len(rows, len);
+    let span = rows - thumb;
+    if span == 0 {
+        return None;
+    }
+    let last = len - rows;
+    let scroll = scroll.min(last);
+    let top = i64::from(y) - i64::from(area.y) - grab.min(thumb - 1) as i64;
+    Some(if top < 0 {
+        0
+    } else if top > span as i64 {
+        last
+    } else if top as usize == thumb_top(scroll, rows, len) {
+        scroll
+    } else {
+        ((top as u128 * last as u128 + span as u128 / 2) / span as u128) as usize
+    })
+}
+
 /// Draws the scrollbar of a list longer than its view; `area` is one column, one cell per row.
 fn render_scrollbar(buf: &mut Buffer, area: Rect, scroll: usize, len: usize, theme: &Theme) {
     let rows = area.height as usize;
-    let thumb = (rows * rows / len).max(1);
-    let last = len - rows;
-    let top = (scroll * (rows - thumb) + last / 2) / last;
+    let thumb = thumb_len(rows, len);
+    let top = thumb_top(scroll, rows, len);
     for i in 0..rows {
         let (symbol, color) = if i >= top && i < top + thumb { ("█", theme.rail) } else { ("│", theme.track) };
         widgets::put(buf, area, area.x, area.y + i as u16, symbol, theme.on_well(color));
@@ -412,7 +475,9 @@ mod tests {
         assert_eq!(target(&hits, 1, 1), Some(Target::PlaylistRow(10)));
         assert_eq!(target(&hits, 57, 6), Some(Target::PlaylistRow(15)));
         assert_eq!(target(&hits, 57, 7), Some(Target::Pane(Pane::Playlist)), "the row above the footer is blank");
-        assert_eq!(target(&hits, 58, 1), Some(Target::Pane(Pane::Playlist)), "scrollbar is not a row");
+        assert_eq!(target(&hits, 58, 1), Some(Target::PlaylistScrollbar), "scrollbar is not a row");
+        assert_eq!(hits.area_of(Target::PlaylistScrollbar), Some(Rect::new(58, 1, 1, 6)), "the column beside the rows");
+        assert_eq!(target(&hits, 58, 7), Some(Target::Pane(Pane::Playlist)), "the scrollbar ends with the list");
         assert_eq!(target(&hits, 0, 1), Some(Target::Pane(Pane::Playlist)));
         assert_eq!(target(&hits, 10, 0), Some(Target::TitleBar(Pane::Playlist)));
         assert_eq!(target(&hits, 56, 0), Some(Target::Close(Pane::Playlist)));
@@ -502,8 +567,106 @@ mod tests {
         assert_eq!(thumb(45), [5]);
         assert_eq!(thumb(90), [9]);
         assert_eq!(thumb(usize::MAX), [9]);
-        let (buf, _) = draw(40, 13, &view(&numbered(9)));
+        let (buf, hits) = draw(40, 13, &view(&numbered(9)));
         assert_eq!(buf[(37, 1)].symbol(), "0", "no scrollbar when everything fits");
+        assert_eq!(hits.area_of(Target::PlaylistScrollbar), None);
+        let (_, hits) = draw(40, 13, &view(&list(Vec::new())));
+        assert_eq!(hits.area_of(Target::PlaylistScrollbar), None, "an empty list has none");
+        let (_, hits) = draw(40, 3, &view(&numbered(100)));
+        assert_eq!(hits.area_of(Target::PlaylistScrollbar), None, "nor has a pane without rows");
+    }
+
+    #[test]
+    fn the_pointer_puts_the_scrollbar_thumb_exactly_where_it_asks() {
+        let lens = |rows: usize| (rows + 1..rows + 120).chain([rows * 7, rows * rows + 1, 50_000, usize::MAX]);
+        for rows in 1..=40usize {
+            let area = Rect::new(9, 4, 1, rows as u16);
+            for len in lens(rows).filter(|&len| len > rows) {
+                let thumb = thumb_len(rows, len);
+                let (span, last) = (rows - thumb, len - rows);
+                let at = format!("{rows} rows, {len} entries");
+                assert!((1..=rows).contains(&thumb), "{at}");
+                if span == 0 {
+                    assert_eq!(scrollbar_scroll(area, area.y, 0, 0, len), None, "{at}");
+                    continue;
+                }
+                for top in 0..=span {
+                    // The thumb starts at the end farther from the place asked for.
+                    let from = if top * 2 > span { 0 } else { last };
+                    for grab in 0..thumb {
+                        let y = area.y + (top + grab) as u16;
+                        let scroll = scrollbar_scroll(area, y, grab, from, len).unwrap();
+                        assert!(scroll <= last, "{at}");
+                        assert_eq!(thumb_top(scroll, rows, len), top, "{at}, grab {grab}");
+                        // Held by the same cell again, nothing moves.
+                        assert_eq!(scrollbar_grab(area, y, scroll, len), grab, "{at}");
+                        assert_eq!(scrollbar_scroll(area, y, grab, scroll, len), Some(scroll), "{at}");
+                    }
+                }
+                // A list between two places of its thumb stays there while the thumb is only held.
+                let held = area.y + thumb_top(1, rows, len) as u16;
+                assert_eq!(scrollbar_scroll(area, held, 0, 1, len), Some(1), "{at}");
+                assert_eq!(scrollbar_scroll(area, area.y, 0, last, len), Some(0), "{at}");
+                assert_eq!(scrollbar_scroll(area, area.bottom() - 1, thumb - 1, 0, len), Some(last), "{at}");
+                // Rows past either end, and a grab the thumb no longer has, give the ends.
+                for scroll in [0, 1, last / 2, last - 1, last, usize::MAX] {
+                    for grab in [0, thumb / 2, thumb - 1, usize::MAX] {
+                        assert_eq!(scrollbar_scroll(area, 0, grab, scroll, len), Some(0), "{at}");
+                        assert_eq!(scrollbar_scroll(area, u16::MAX, grab, scroll, len), Some(last), "{at}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_press_holds_the_thumb_where_pressed_or_by_its_middle() {
+        // Nine rows of a hundred entries: a thumb of one cell. At offset 45 it is on row 4.
+        let area = Rect::new(38, 1, 1, 9);
+        assert_eq!(thumb_top(45, 9, 100), 4);
+        assert_eq!(scrollbar_grab(area, 5, 45, 100), 0);
+        assert_eq!(scrollbar_scroll(area, 5, 0, 45, 100), Some(45), "a press on the thumb moves nothing");
+        assert_eq!(scrollbar_scroll(area, 6, 0, 45, 100), Some(57), "one row down");
+        assert_eq!(thumb_top(57, 9, 100), 5);
+        assert_eq!(scrollbar_scroll(area, 5, 0, 57, 100), Some(46), "and back, to the offset of that place");
+        // Twenty rows of fifty entries: a thumb of eight cells, at offset 0 on rows 0 to 7.
+        let area = Rect::new(0, 10, 1, 20);
+        assert_eq!(thumb_len(20, 50), 8);
+        assert_eq!(scrollbar_grab(area, 10, 0, 50), 0);
+        assert_eq!(scrollbar_grab(area, 17, 0, 50), 7);
+        assert_eq!(scrollbar_scroll(area, 17, 7, 0, 50), Some(0));
+        assert_eq!(scrollbar_grab(area, 18, 0, 50), 4, "the track holds the thumb by its middle");
+        assert_eq!(scrollbar_grab(area, 0, 0, 50), 4, "as does a row above the bar");
+        assert_eq!(scrollbar_grab(area, u16::MAX, usize::MAX, 50), 4);
+        // A press on the track brings the middle of the thumb to the pointer.
+        assert_eq!(scrollbar_scroll(area, 24, 4, 0, 50), Some(25));
+        assert_eq!(thumb_top(25, 20, 50), 10);
+        assert_eq!(scrollbar_grab(area, 24, 25, 50), 4);
+        // A thumb in its first place with the list one row down: only a pull past the
+        // end brings the first row back. The same at the other end.
+        assert_eq!(thumb_top(1, 20, 50), 0);
+        assert_eq!(scrollbar_scroll(area, 10, 0, 1, 50), Some(1));
+        assert_eq!(scrollbar_scroll(area, 9, 0, 1, 50), Some(0));
+        assert_eq!(thumb_top(29, 20, 50), 12);
+        assert_eq!(scrollbar_scroll(area, 29, 7, 29, 50), Some(29));
+        assert_eq!(scrollbar_scroll(area, 30, 7, 29, 50), Some(30));
+    }
+
+    #[test]
+    fn a_scrollbar_that_is_not_there_or_is_all_thumb_gives_no_offset() {
+        let bar = |rows: u16| Rect::new(3, 2, 1, rows);
+        for (rows, len) in [(9, 0), (9, 9), (9, 5), (0, 0), (0, 40), (0, usize::MAX), (1, 2), (1, usize::MAX)] {
+            for y in [0, 2, 5, u16::MAX] {
+                for scroll in [0, 3, usize::MAX] {
+                    assert_eq!(scrollbar_scroll(bar(rows), y, 0, scroll, len), None, "{rows} rows, {len} entries");
+                    assert_eq!(scrollbar_grab(bar(rows), y, scroll, len), 0, "{rows} rows, {len} entries");
+                }
+            }
+        }
+        // An area at the far corner of the screen does not overflow.
+        let far = Rect::new(u16::MAX - 1, u16::MAX - 9, 1, 9);
+        assert_eq!(scrollbar_scroll(far, u16::MAX, 0, 0, usize::MAX), Some(usize::MAX - 9));
+        assert_eq!(scrollbar_scroll(far, 0, usize::MAX, usize::MAX, usize::MAX), Some(0));
     }
 
     #[test]

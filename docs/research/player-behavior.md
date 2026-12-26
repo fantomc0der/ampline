@@ -110,6 +110,14 @@ Whether "stop after current" is one-shot, and whether the pointer then moves to 
 - Time readout: `selected/total`. Since 1.69 it shows hours when needed and a question mark when some lengths are unknown. [official for the notation, webamp for the order]
 - The font size is adjustable (default 10 px) and the window is resizable.
 
+### Scrollbar [webamp]
+
+- A vertical bar at the right of the track list, with a handle of one fixed size (18 px in Webamp) whatever the length of the list. It does nothing while every track is visible.
+- A press on the handle holds it at the point pressed. A press on the bar above or below the handle centers the handle on the pointer and holds it from there. It does not page by a screen, as a system scrollbar does.
+- While the button is held the handle follows the pointer up and down, also when the pointer leaves the bar sideways, and stops at both ends. The list scrolls as the handle moves, not on release.
+- The handle's place is the scroll position as a share of the whole way: the top is the first track, the bottom the last screenful.
+- Source: `VerticalSlider.tsx` and `PlaylistWindow/PlaylistScrollBar.tsx` in Webamp's `master` branch, read in December 2026.
+
 ### Selection model [webamp unless noted]
 
 - Click selects one row. Ctrl+click toggles a row. Shift+click selects a range from the last clicked row.

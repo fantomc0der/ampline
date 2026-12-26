@@ -18,7 +18,7 @@ Ampline is an original program with its own name, look and themes. It is not aff
 - A main menu, a visualizer options menu and playlist menus, on keys, on buttons and on the right mouse button.
 - Internet radio over http and https (MP3, AAC-LC and Ogg Vorbis streams) with live stream titles.
 - Loads playlists from your Spotify account and controls their playback in the Spotify app. Needs Spotify Premium and a one-time setup.
-- Full mouse support: buttons, sliders, menus, playlist selection, drag to reorder, wheel.
+- Full mouse support: buttons, sliders, menus, playlist selection, drag to reorder, the playlist scrollbar, wheel.
 - Four color themes, a compact one-line mode, and layouts that adapt down to very small terminals.
 - Remembers the playlist, the current track, volume, equalizer and view settings between sessions.
 
@@ -300,6 +300,7 @@ These follow the classic numeric keypad layout.
 | `+12`, `0`, `-12` on the equalizer scale | Set every band to that gain |
 | Playlist row | Click selects, `Ctrl`+click toggles, `Shift`+click selects a range, double click plays |
 | Selected playlist rows | Drag up or down to reorder |
+| Playlist scrollbar | Drag the thumb to scroll. A click on the line above or below it brings the thumb there |
 | Playlist footer buttons | `ADD`, `REM`, `SEL`, `MISC` and `LIST` each open their part of the playlist menu |
 | Any pane | Click gives it the focus |
 | Wheel over the main pane | Volume |
@@ -309,7 +310,7 @@ These follow the classic numeric keypad layout.
 | Dialog rows | Click selects (menu entries run at once), double click activates, the wheel scrolls |
 | Beside an open menu | Click to close it |
 
-A slider stays held until the button is released, even when the pointer leaves it. Some terminals reserve `Shift`+drag for their own text selection; use `--no-mouse` if you would rather keep the terminal's selection everywhere.
+A slider stays held until the button is released, even when the pointer leaves it, and so does the playlist's scrollbar. Some terminals reserve `Shift`+drag for their own text selection; use `--no-mouse` if you would rather keep the terminal's selection everywhere.
 
 ## Settings
 

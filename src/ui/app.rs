@@ -67,6 +67,9 @@ enum Drag {
     /// Playlist rows being moved. `collapse` selects only the pressed row if the
     /// button comes up without any movement.
     Rows { row: usize, moved: bool, collapse: bool },
+    /// The playlist's scrollbar, the area it had when it was grabbed, and the cell of
+    /// its thumb that the pointer holds.
+    Scrollbar { area: Rect, grab: usize },
 }
 
 pub struct App {
@@ -792,6 +795,12 @@ impl App {
             Target::EqPresets => Action::OpenDialog(DialogKind::Presets),
             Target::EqScale(db) => Action::EqSetAll(f32::from(db)),
             Target::PlaylistButton(index) => playlist_pane::buttons().into_iter().nth(index)?.1,
+            Target::PlaylistScrollbar => {
+                let grab = playlist_pane::scrollbar_grab(rect, y, self.scroll, self.player.playlist.len());
+                self.drag = Some(Drag::Scrollbar { area: rect, grab });
+                self.scroll_to_thumb(rect, y, grab);
+                return None;
+            }
             Target::PlaylistRow(row) => {
                 if double {
                     Action::PlayIndex(row)
@@ -846,9 +855,19 @@ impl App {
         }
     }
 
+    /// Scrolls the playlist to where the held thumb of its scrollbar points. The cursor
+    /// stays where it is, as it does for the wheel.
+    fn scroll_to_thumb(&mut self, area: Rect, y: u16, grab: usize) {
+        if let Some(scroll) = playlist_pane::scrollbar_scroll(area, y, grab, self.scroll, self.player.playlist.len()) {
+            self.scroll = scroll;
+            self.follow_cursor = false;
+        }
+    }
+
     fn on_drag(&mut self, x: u16, y: u16, now: Instant) {
         match self.drag {
             Some(Drag::Slider(target, rect)) => self.slide(target, rect, x, y, now),
+            Some(Drag::Scrollbar { area, grab }) => self.scroll_to_thumb(area, y, grab),
             Some(Drag::Rows { row, collapse, .. }) => {
                 if let Some((Target::PlaylistRow(over), _)) = self.hits.at(x, y)
                     && over != row
@@ -882,7 +901,12 @@ impl App {
         }
         let action = match self.hits.at(x, y).map(|(target, _)| target) {
             None => return,
-            Some(Target::PlaylistRow(_) | Target::PlaylistButton(_) | Target::Pane(Pane::Playlist)) => {
+            Some(
+                Target::PlaylistRow(_)
+                | Target::PlaylistScrollbar
+                | Target::PlaylistButton(_)
+                | Target::Pane(Pane::Playlist),
+            ) => {
                 Action::ScrollPlaylist(-(direction as isize) * WHEEL_ROWS)
             }
             Some(Target::EqBand(band)) => Action::EqBandBy(band, direction as f32),
@@ -2013,6 +2037,136 @@ mod tests {
         assert_eq!(selected(&rig).len(), 0, "the menu's command ran");
         rig.click_on(Target::PlaylistButton(4));
         assert_eq!(rig.app.dialog(), Some(DialogKind::Menu(MenuKind::List)));
+    }
+
+    #[test]
+    fn the_playlist_scrollbar_is_held_and_dragged_by_the_mouse() {
+        let mut rig = rig(0);
+        let file = rig.music.path().join("t.wav");
+        write_wav(&file, RATE, 3 * RATE as u64, |_| 0);
+        let entries = (1..=40)
+            .map(|n| crate::playlist::model::Entry::new(Location::File(file.clone()), format!("Song {n}"), Some(Duration::from_secs(61))))
+            .collect();
+        rig.app.player.playlist.add(entries);
+        rig.app.player.playlist.select_only(3);
+        // 80x33 shows nine of the forty entries, so the thumb is two cells of nine and
+        // has eight places: offsets 0, 4, 9, 13, 18, 22, 27 and 31.
+        rig.screen(80, 33);
+        let bar = rig.area(Target::PlaylistScrollbar);
+        assert_eq!((bar.width, bar.height), (1, 9));
+        let state = |rig: &Rig| (rig.app.player.playlist.selected_indices(), rig.app.player.playlist.cursor());
+        let held = state(&rig);
+        let volume = rig.app.player.volume();
+        // The offset of the list and the rows of the bar that show the thumb.
+        let shown = |rig: &mut Rig| {
+            let screen = rig.screen(80, 33);
+            let thumb: Vec<u16> =
+                (0..bar.height).filter(|&i| screen[(bar.y + i) as usize].chars().nth(bar.x as usize) == Some('█')).collect();
+            (rig.app.scroll(), thumb)
+        };
+        assert_eq!(shown(&mut rig), (0, vec![0, 1]));
+        assert_ne!(rig.app.focus(), Pane::Playlist);
+
+        // A press on the thumb holds it by the cell pressed and moves nothing.
+        rig.down(bar.x, bar.y + 1);
+        assert_eq!(rig.app.focus(), Pane::Playlist);
+        assert_eq!(shown(&mut rig), (0, vec![0, 1]));
+        rig.drag(bar.x, bar.y + 2);
+        assert_eq!(shown(&mut rig), (4, vec![1, 2]));
+        // The pointer keeps hold wherever it goes, and the list stops at both ends.
+        rig.drag(0, 32);
+        assert_eq!(shown(&mut rig), (31, vec![7, 8]));
+        rig.drag(79, 0);
+        assert_eq!(shown(&mut rig), (0, vec![0, 1]));
+        rig.drag(40, bar.y + 4);
+        assert_eq!(shown(&mut rig), (13, vec![3, 4]));
+        assert_eq!(state(&rig), held, "the cursor and the selection stay where they were");
+        rig.up(40, bar.y + 4);
+        rig.drag(bar.x, bar.bottom() - 1);
+        assert_eq!(shown(&mut rig), (13, vec![3, 4]), "nothing is held after the release");
+
+        // A press on the track brings the thumb there, held by its middle.
+        rig.down(bar.x, bar.bottom() - 1);
+        assert_eq!(shown(&mut rig), (31, vec![7, 8]));
+        assert!(rig.text(80, 33).contains("40. Song 40"));
+        rig.drag(bar.x, bar.y + 3);
+        assert_eq!(shown(&mut rig), (9, vec![2, 3]));
+        let by_scrollbar = rig.screen(80, 33);
+        rig.drag(bar.x, bar.y);
+        rig.up(bar.x, bar.y);
+        assert_eq!(shown(&mut rig), (0, vec![0, 1]));
+
+        // The wheel over the scrollbar scrolls the list, as it does beside it, and the
+        // screen is the same however an offset was reached.
+        for _ in 0..3 {
+            rig.mouse(MouseEventKind::ScrollDown, bar.x, bar.y + 5, KeyModifiers::NONE);
+        }
+        assert_eq!(rig.app.scroll(), 9);
+        assert_eq!(rig.app.player.volume(), volume);
+        assert_eq!(rig.screen(80, 33), by_scrollbar);
+        // A list between two places of the thumb is not moved by a click on the thumb.
+        rig.mouse(MouseEventKind::ScrollDown, bar.x, bar.y, KeyModifiers::NONE);
+        let between = shown(&mut rig);
+        assert_eq!(between, (12, vec![3, 4]));
+        rig.down(bar.x, bar.y + 4);
+        rig.drag(bar.x - 1, bar.y + 4);
+        rig.up(bar.x - 1, bar.y + 4);
+        assert_eq!(shown(&mut rig), between);
+        assert_eq!(state(&rig), held);
+
+        // A list that comes to fit its rows while the thumb is held has nothing to drag.
+        rig.down(bar.x, bar.y + 4);
+        rig.app.player.playlist.remove_where(|entry| !entry.title.ends_with('1'));
+        rig.drag(bar.x, bar.bottom() - 1);
+        assert_eq!(shown(&mut rig), (0, vec![]));
+        assert!(rig.app.hits().area_of(Target::PlaylistScrollbar).is_none());
+        rig.drag(bar.x, bar.y);
+        rig.up(bar.x, bar.y);
+        assert_eq!(rig.app.player.playlist.len(), 4);
+    }
+
+    #[test]
+    fn the_playlist_scrollbar_gives_way_to_menus_and_dialogs() {
+        let mut rig = rig(0);
+        let file = rig.music.path().join("t.wav");
+        write_wav(&file, RATE, 3 * RATE as u64, |_| 0);
+        let entries = (1..=40)
+            .map(|n| crate::playlist::model::Entry::new(Location::File(file.clone()), format!("Song {n}"), Some(Duration::from_secs(61))))
+            .collect();
+        rig.app.player.playlist.add(entries);
+        rig.screen(80, 33);
+        let bar = rig.area(Target::PlaylistScrollbar);
+
+        // The right button opens the playlist menu there, as anywhere in the pane.
+        rig.mouse(MouseEventKind::Down(MouseButton::Right), bar.x, bar.y + 4, KeyModifiers::NONE);
+        assert_eq!(rig.app.dialog(), Some(DialogKind::Menu(MenuKind::Playlist)));
+        rig.press(KeyCode::Esc);
+        // A press on the scrollbar beside an open menu puts the menu away and takes
+        // hold of nothing.
+        rig.click_on(Target::PlaylistButton(0));
+        assert_eq!(rig.app.dialog(), Some(DialogKind::Menu(MenuKind::Add)));
+        rig.screen(80, 33);
+        assert!(!rig.area(Target::Dialog).contains((bar.x, bar.bottom() - 1).into()));
+        rig.down(bar.x, bar.bottom() - 1);
+        assert_eq!(rig.app.dialog(), None);
+        rig.drag(bar.x, bar.y + 4);
+        rig.up(bar.x, bar.y + 4);
+        rig.screen(80, 33);
+        assert_eq!(rig.app.scroll(), 0);
+
+        // Under a dialog the scrollbar is out of reach.
+        rig.press(KeyCode::F(1));
+        assert_eq!(rig.app.dialog(), Some(DialogKind::Help));
+        rig.screen(80, 33);
+        for y in bar.y..bar.bottom() {
+            rig.down(bar.x, y);
+            rig.drag(bar.x, bar.bottom() - 1);
+            rig.up(bar.x, bar.bottom() - 1);
+        }
+        rig.press(KeyCode::Esc);
+        assert_eq!(rig.app.dialog(), None);
+        rig.screen(80, 33);
+        assert_eq!(rig.app.scroll(), 0);
     }
 
     #[test]
