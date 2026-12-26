@@ -551,7 +551,7 @@ mod tests {
 
         let dir = tree();
         let locked = dir.path().join("b10");
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
         // Permissions do not stop a privileged user.
         if fs::read_dir(&locked).is_err() {
             let b = Browser::new(Mode::AddFiles, &locked);
