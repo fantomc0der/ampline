@@ -29,6 +29,7 @@ Three things follow from the rule that the code does not show:
 | Choose a word the user will read | `PRODUCT.md`, "Capabilities and Constraints", has the words to use. The README sets the tone. |
 | Change anything about Spotify playlists | `src/spotify/mod.rs` for how the parts talk, the README under "Spotify playlists" for what the user is promised, and `PRODUCT.md` for why the feature exists and the condition it is held to |
 | Publish a release, or change how the downloads are built | `docs/DEVELOPMENT.md`, "Releasing". A merge that changes `version` in `Cargo.toml` publishes, and a published release cannot be changed or its number used again. |
+| See why a dependency update merged by itself or did not, or change that | `docs/DEVELOPMENT.md`, "Dependency updates". Dependabot's updates that Cargo calls compatible merge when everything that ran on them is green; every other one, and the pull request `Dependency Maintenance` opens, waits for a person. The workflow that merges names `CI`, `Release` and `CI gate`: rename one and it stops merging. |
 
 ## Traps
 

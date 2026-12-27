@@ -104,3 +104,39 @@ A published release cannot be changed, and its tag and version number cannot be 
 - `SHA256SUMS` lists the archives, and the release carries an attestation that says which workflow run built each file.
 
 The build job gets a token that can only read, and compiles everything. `Assemble` gets no token and puts together what the release will hold; it runs in a dry run too. The publish job gets the token that can write a release and sign for it, and runs no code from the project or its crates: it only attests and uploads what `Assemble` made, after checking a digest of it that `Assemble` passes along. Keep that split when changing the workflow.
+
+## Dependency updates
+
+Dependabot proposes them (`.github/dependabot.yml`). Two workflows deal with what it proposes, and with what it cannot.
+
+### What merges by itself
+
+`Dependabot Auto-Merge` (`.github/workflows/dependabot-auto-merge.yml`) looks at every open Dependabot pull request when CI or the release dry run finishes on one, after each push to `main`, once a day, and when it is started by hand. It merges one when all of this is true:
+
+- Every commit on it is Dependabot's own, signed by GitHub, or a merge of `main` that GitHub made.
+- Every update in it is one Cargo calls compatible: the leftmost part of the version that is not zero stays the same. `1.2.3` to `1.3.0` is compatible. `0.3.4` to `0.4.0` is not, though Dependabot calls it a minor update, and below `0.1` no update is. An update of an indirect crate, for which Dependabot records no kind, is not taken for one either. Actions and the Rust version are held to the same rule.
+- The branch holds all of `main`. When it does not, the workflow merges `main` into it and looks again when the checks have run.
+- Everything that ran on its last commit has finished and passed. That is more than `main` requires: `CI gate`, and also the release dry run, which builds, packages and tests all five downloads and cannot be a required check.
+
+Every other Dependabot pull request waits for a person, and the log of the run says why. The workflow never turns on GitHub's own auto-merge: that waits for `CI gate` alone, and would merge a crate update before the dry run had finished.
+
+Nobody reads what merges this way. Reading an update before it merged was one of the things that keep a harmful crate out of the downloads, with the lock file and the cooldown: a crate's build script runs while a download is built, and could change it before it is signed. For compatible updates the reading is gone. Three things follow:
+
+- A security update does not wait for the cooldown, and neither does a new Rust version, so either can merge on the day it was published.
+- An update can bring indirect crates with it in `Cargo.lock`, new ones or newer versions of old ones. The pull request does not name them, the rule does not look at them, and the cooldown does not hold them.
+- To read one first, turn it into a draft, which the workflow leaves alone. `gh workflow disable dependabot-auto-merge.yml` stops all of it.
+
+### Alerts that Dependabot does not fix
+
+`Dependency Maintenance` (`.github/workflows/dependabot-fix.yml`) runs every Thursday. When a Dependabot alert is open, and no Dependabot pull request from the last day may still be on its way in, Claude makes the smallest change to `Cargo.toml` and `Cargo.lock` that resolves it and runs the checks CI runs. The workflow then opens one pull request, "Resolve open Dependabot alerts", from a branch that starts with `dependency-maintenance/scheduled-`. Nothing merges that pull request. It waits for you, and the other workflow keeps it up to date with `main` in the meantime. Outdated crates with no alert are not its business.
+
+A red run means something is waiting for a person, and its log says what: a maintenance pull request nobody has merged or closed for six days, alerts for which nothing was changed (most often because an open Dependabot pull request already fixes them and waits to be merged), or a change that touched more than the two files, or the `version`, which is then not pushed at all.
+
+### Before changing either workflow
+
+- `Dependency Maintenance` has three jobs for the reason the release has: the job that builds every crate must not hold a token that can push. `Fix` builds, with a token that can only read. `Open the pull request` holds `PR_AUTOMATION_PAT`, runs nothing from the project, and checks the change before it pushes. It refuses a change to a workflow in particular, because a workflow changed on a branch of this repository runs with the repository's secrets as soon as the pull request opens.
+- Claude runs as the command line program, installed at the version `CLAUDE_CODE_VERSION` names in that workflow. Nothing updates that number by itself. The step leans on that version in three ways: the tools its bare mode offers, the permission rules, and the last line it prints, which the step reads to see whether the run ended in an error. Check all three when you change the number. The log of a run has every event, and its last line lists what Claude was denied.
+- Three things are written in two places and change together: the branch prefix (`MAINTENANCE_PREFIX` in both workflows), the `paths` of `release.yml` (`RELEASE_PATHS` in the sweep, which is how it knows to wait for a dry run that has not started), and the names `CI`, `Release` and `CI gate`.
+- The sweep runs on `workflow_run`, `push` and `schedule`, which only ever use the copy of the workflow on `main`. Do not move it to a pull request trigger: a run that Dependabot starts gets no secrets, and GitHub blocks `pull_request_target` in public repositories unless a setting allows it.
+- A change to the sweep can be tried from its branch without changing anything: `gh workflow run dependabot-auto-merge.yml --ref <branch> -f dry_run=true`. A workflow that is not on `main` yet cannot be started at all, so its steps are tested by running their scripts against a stand-in for `gh`.
+- GitHub switches off the scheduled workflows of a public repository after 60 days without activity. `gh workflow enable <file>` switches one back on.
