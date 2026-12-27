@@ -51,7 +51,7 @@ version = "1.0.1"
 dependencies = [
  "anyhow",
  "audioadapter-buffers",
- "base64 0.22.1",
+ "base64 0.23.1",
  "biquad",
  "cpal",
  "directories",
