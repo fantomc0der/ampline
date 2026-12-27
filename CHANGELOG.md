@@ -8,6 +8,26 @@ The minimum Rust version, the Cargo features and the exact look of the screen ar
 
 ## Unreleased
 
+## 1.0.2 - 2026-12-27
+
+Changed:
+
+- Four of the libraries Ampline is built from are updated to their current versions. Three of them work for the Spotify sign-in: `getrandom` (0.3.4 to 0.4.4) supplies its random numbers, and `sha2` (0.10.9 to 0.11.3) and `base64` (0.22.1 to 0.23.1) compute the code that goes with them. The fourth, `signal-hook` (0.3.18 to 0.4.6), is how Ampline on Linux and macOS learns that its terminal was closed, so that it can save your session and leave in the normal way.
+
+Nothing you can see or hear changes, and nothing is added or taken away. Your settings and saved playlists carry over as they are. The downloads run on the same systems as before.
+
+Downloads:
+
+| Computer | File |
+|---|---|
+| Windows 10 or 11 | [ampline-x86_64-pc-windows-msvc.zip](https://github.com/fantomc0der/ampline/releases/download/v1.0.2/ampline-x86_64-pc-windows-msvc.zip) |
+| Mac with Apple silicon (M1 or later) | [ampline-aarch64-apple-darwin.tar.gz](https://github.com/fantomc0der/ampline/releases/download/v1.0.2/ampline-aarch64-apple-darwin.tar.gz) |
+| Mac with an Intel processor | [ampline-x86_64-apple-darwin.tar.gz](https://github.com/fantomc0der/ampline/releases/download/v1.0.2/ampline-x86_64-apple-darwin.tar.gz) |
+| Linux, 64-bit Intel or AMD | [ampline-x86_64-unknown-linux-gnu.tar.gz](https://github.com/fantomc0der/ampline/releases/download/v1.0.2/ampline-x86_64-unknown-linux-gnu.tar.gz) |
+| Linux, 64-bit ARM | [ampline-aarch64-unknown-linux-gnu.tar.gz](https://github.com/fantomc0der/ampline/releases/download/v1.0.2/ampline-aarch64-unknown-linux-gnu.tar.gz) |
+
+Unpack the file and run `ampline`. What each system needs, and what to do when Windows or macOS holds back an unsigned download, is as for 1.0.0 and is in the [README](https://github.com/fantomc0der/ampline/blob/v1.0.2/README.md#install).
+
 ## 1.0.1 - 2026-12-26
 
 Fixed:
