@@ -224,24 +224,30 @@ jobs:
           rustc --version
 
       # The command line program and not anthropics/claude-code-action: this
-      # repository runs only GitHub's own actions and the Rust cache. The key
-      # is not in the environment yet when npm runs the install.
+      # repository runs only GitHub's own actions and the Rust cache. The
+      # token is not in the environment yet when npm runs the install.
       - name: Install Claude Code
         run: npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
 
       - name: Resolve the open alerts with Claude
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # A token for a Claude subscription, made by `claude setup-token`.
+          # The run counts against the usage limits of that plan. An API key
+          # would spend purchased credits only: the credits a plan includes
+          # do not pay for Claude Code.
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # Reads pull requests and release notes, and nothing else.
           GH_TOKEN: ${{ github.token }}
           # Commands Claude starts, cargo and so every build script among
-          # them, do not get the API key. It also holds the run to the
+          # them, do not get the Claude token. It also holds the run to the
           # default permission mode, where only what the list below names is
           # allowed.
           CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
           # A headless run ends when the main conversation stops, so work
           # handed to the background is never reported back.
           CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
+          # No memory is loaded into the run, and none is kept from it.
+          CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1"
           DISABLE_AUTOUPDATER: "1"
           # A first build of every crate takes longer than the two minutes a
           # command gets by default.
@@ -265,9 +271,11 @@ jobs:
             9. Do not commit, push or open a pull request: the next job does that with what you leave in the working tree. Write the description of the pull request into `${{ env.BODY_FILE }}` at the repository root (git ignores it) with the Edit tool. It holds three headings, `## What this changes`, `## Alerts left open` and `## Verification`, each over a line that says `Not written.`, which you replace. The first lists every alert addressed with its number, crate, severity and the change that resolves it, and what the release notes between the old and the new version say that matters here. The second lists every alert left open with the reason, including the number of the open pull request it is waiting on where there is one. The third lists the checks you ran and their results. Prose in it is never hard-wrapped: one paragraph or list item is one line. The rule in `CLAUDE.md` about public text applies to it.
         run: |
           set -euo pipefail
-          # `--bare` starts without the hooks, servers, skills and memory a
-          # session would load, and with no login but the key. It leaves three
-          # tools, which `--tools` names. With nobody to ask
+          # `--safe-mode` starts without what a checkout or an account adds to
+          # a session: CLAUDE.md, hooks, servers, plugins, skills and agents.
+          # It is not `--bare`, which never reads the subscription token and
+          # logs in with an API key alone. `--tools` names the only three
+          # tools the run has. With nobody to ask
           # (`--permission-prompts none`), the default mode denies every edit
           # and every command that no rule below covers, beyond commands that
           # only read.
@@ -284,7 +292,7 @@ jobs:
           # one is the result, which also lists what was denied.
           log=$RUNNER_TEMP/claude.jsonl
           claude -p "$PROMPT" \
-            --bare \
+            --safe-mode \
             --verbose \
             --output-format stream-json \
             --model claude-sonnet-5 \
